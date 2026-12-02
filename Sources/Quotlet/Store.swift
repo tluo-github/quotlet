@@ -96,13 +96,26 @@ final class Store: ObservableObject {
     /// 本机或其他 Mac 有 Claude 额度可显示
     var hasClaudeQuotaDisplay: Bool { hasClaudeQuotaSource || sharedClaude != nil }
 
+    /// 已过重置时间的窗口按 0% 显示，与免钥匙串、Codex、Gemini 和云端共享快照保持一致。
+    static func normalizingExpiredLimits(_ snapshot: UsageSnapshot, now: Date) -> UsageSnapshot {
+        let limits = snapshot.limits.map { item -> LimitItem in
+            guard let reset = item.resetsAt, reset <= now else { return item }
+            return LimitItem(id: item.id, kind: item.kind, title: item.title,
+                             percent: 0, severity: nil, resetsAt: nil,
+                             scope: item.scope, detail: item.detail)
+        }
+        return UsageSnapshot(limits: limits, breakdown: snapshot.breakdown,
+                             breakdownStart: snapshot.breakdownStart, extra: snapshot.extra, plan: snapshot.plan)
+    }
+
     private func localClaudeUsage(now: Date) -> UsageSnapshot? {
         if !usageAPIEnabled, claudeStatusLineEnabled, let snap = ClaudeStatusLineManager.shared.latest {
             let base = snap.toUsageSnapshot(now: now)
             return quotaEstimator.display(base, messages: local?.messages ?? [], now: now)
         }
         guard let usage else { return nil }
-        return quotaEstimator.display(usage, messages: local?.messages ?? [], now: now)
+        let normalized = Self.normalizingExpiredLimits(usage, now: now)
+        return quotaEstimator.display(normalized, messages: local?.messages ?? [], now: now)
     }
 
     /// 将 statusLine 的 5 小时 / 每周额度单调合并进已有快照，保留 API 提供的套餐名、分模型限额与明细。

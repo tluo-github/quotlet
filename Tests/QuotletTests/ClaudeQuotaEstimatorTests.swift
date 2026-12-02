@@ -114,4 +114,23 @@ final class ClaudeQuotaEstimatorTests: XCTestCase {
         XCTAssertEqual(result.session!.percent, 100)
         XCTAssertEqual(result.weekly!.percent, 100)
     }
+
+    @MainActor
+    func testNormalizingExpiredLimitsResetsOnlyExpiredWindows() {
+        let snap = UsageSnapshot(limits: [
+            LimitItem(id: "session", kind: "session", title: "5h", percent: 89, severity: "warning",
+                      resetsAt: start.addingTimeInterval(-60)),
+            LimitItem(id: "weekly", kind: "weekly_all", title: "Week", percent: 59.1, severity: "normal",
+                      resetsAt: start.addingTimeInterval(86_400)),
+        ], breakdown: [], breakdownStart: nil, extra: nil, plan: "pro")
+
+        let normalized = Store.normalizingExpiredLimits(snap, now: start)
+        XCTAssertEqual(normalized.plan, "pro")
+        XCTAssertEqual(normalized.session?.percent, 0)
+        XCTAssertNil(normalized.session?.severity)
+        XCTAssertNil(normalized.session?.resetsAt)
+        XCTAssertEqual(normalized.weekly?.percent, 59.1)
+        XCTAssertEqual(normalized.weekly?.severity, "normal")
+        XCTAssertEqual(normalized.weekly?.resetsAt, start.addingTimeInterval(86_400))
+    }
 }

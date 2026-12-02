@@ -280,7 +280,15 @@ struct UsageTab: View {
                                ko: "Anthropic에 연결할 수 없습니다. 프록시가 필요하다면 설정에서 네트워크 프록시를 켜세요."),
                        actionTitle: L("去设置代理", "Set up proxy", ja: "プロキシを設定", ko: "프록시 설정"),
                        action: openSettings)
-            } else if !store.needsCredentialAuthorization, let err = store.errorMessage {
+            } else if store.needsCredentialAuthorization {
+                // 钥匙串权限失效时（如 Claude Code 刷新凭证或 App 重新签名后）不能静默失败，直接给出授权入口
+                Banner(text: L("需要重新授权访问钥匙串以刷新 Claude 额度。",
+                               "Keychain access needs re-authorization to refresh Claude quota.",
+                               ja: "Claude の使用枠を更新するにはキーチェーンへの再許可が必要です。",
+                               ko: "Claude 한도를 새로 고치려면 키체인 접근을 다시 허용해야 합니다."),
+                       actionTitle: L("允许钥匙串访问", "Allow Keychain Access", ja: "アクセスを許可", ko: "키체인 접근 허용"),
+                       action: { store.authorizeClaudeQuota() })
+            } else if let err = store.errorMessage {
                 if store.usage != nil, let t = store.lastUpdated {
                     // 数据不到 10 分钟就不打扰；超过 10 分钟才提示数据过时
                     if now.timeIntervalSince(t) > 600 {
@@ -292,7 +300,7 @@ struct UsageTab: View {
                 }
             }
 
-            let claudeUsage = store.displayedClaudeUsage(now: Date())
+            let claudeUsage = store.displayedClaudeUsage(now: now)
             let claude = claudeUsage?.limits ?? []
             let codex = store.codexLimits(now: now)
             let gemini = store.geminiLimits(now: now)
