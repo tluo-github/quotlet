@@ -699,6 +699,8 @@ struct SettingsView: View {
     @ObservedObject private var hooks = HookManager.shared
     @ObservedObject private var statusLine = ClaudeStatusLineManager.shared
     @ObservedObject private var remote = RemoteCommandManager.shared
+    @ObservedObject private var projectRules = ProjectRulesStore.shared
+    @ObservedObject private var history = HistoryStore.shared
     let onBack: () -> Void
     @State private var portText = ""
 
@@ -738,6 +740,8 @@ struct SettingsView: View {
                     proxyGroup
                     RowDivider()
                     notificationGroup
+                    RowDivider()
+                    projectGroupingGroup
                     RowDivider()
                     identity
                 }
@@ -1051,6 +1055,20 @@ struct SettingsView: View {
                 Spacer()
                 SwitchToggle(isOn: $store.notifyReset)
             }
+        }
+    }
+
+    private var projectGroupingGroup: some View {
+        let known = projectRules.knownProjects(local: store.local, historyRows: history.rows)
+        return SettingsGroup(
+            title: L("项目归并", "Project grouping", ja: "プロジェクト統合", ko: "프로젝트 병합"),
+            footer: L("将同一项目的多个目录（如多模型克隆或 git worktree）合并统计，支持 * 通配符。仅影响统计视图，历史数据立即生效，不改变原始目录和远程指令。",
+                      "Merge multiple folders of the same project (e.g. parallel model clones or git worktrees) in stats using * wildcards. Applies instantly to history without altering raw folders or remote commands.",
+                      ja: "同一プロジェクトの複数フォルダ（並列クローンや git worktree など）をまとめて集計します（* ワイルドカード対応）。統計表示のみに適用され、元のフォルダやリモートコマンドは変わりません。",
+                      ko: "같은 프로젝트의 여러 폴더(병렬 클론, git worktree 등)를 * 와일드카드로 합산합니다. 통계 화면에만 적용되며 기존 기록에도 즉시 반영되고 원본 폴더와 원격 명령은 변경되지 않습니다.")
+        ) {
+            ProjectRulesEditorView(rulesStore: projectRules, knownProjects: known, compact: true)
+                .padding(.vertical, 4)
         }
     }
 

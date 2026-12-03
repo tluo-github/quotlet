@@ -162,11 +162,14 @@ struct HistoryData {
     let previous: UsageStats           // 上一段同样长的时间，用来比较
     let projects: [(name: String, tokens: Int)]
     let projectUsage: [String: [Date: [Source: TokenCount]]]
+    let rawProjectUsage: [String: [Date: [Source: TokenCount]]]
+    let projectMembers: [String: [String: Int]]
     let models: [(name: String, source: String, output: Int, speed: Double?)]
     let activeDays: Int
 
     static func build(range: HistoryRange, source: SourceFilter, rows: [HistoryStore.DayRow],
-                      messages: [MessageUsage], now: Date) -> HistoryData {
+                      messages: [MessageUsage], now: Date,
+                      resolveProject: (String) -> String = { $0 }) -> HistoryData {
         let cal = Fmt.calendar
         let earliest = rows.first.flatMap { HistoryStore.date(ofDay: $0.day) }
         let (start, end) = range.interval(now: now, earliest: earliest)
@@ -191,9 +194,14 @@ struct HistoryData {
         var previous = UsageStats()
         var projects: [String: Int] = [:]
         var projectUsage: [String: [Date: [Source: TokenCount]]] = [:]
-        func addProject(_ name: String, _ date: Date, _ source: Source, _ tokens: TokenCount) {
+        var rawProjectUsage: [String: [Date: [Source: TokenCount]]] = [:]
+        var projectMembers: [String: [String: Int]] = [:]
+        func addProject(_ rawName: String, _ date: Date, _ source: Source, _ tokens: TokenCount) {
+            let name = resolveProject(rawName)
             projects[name, default: 0] += tokens.total
             projectUsage[name, default: [:]][date, default: [:]][source, default: TokenCount()] += tokens
+            rawProjectUsage[rawName, default: [:]][date, default: [:]][source, default: TokenCount()] += tokens
+            projectMembers[name, default: [:]][rawName, default: 0] += tokens.total
         }
         var models: [String: (source: String, output: Int, timedOut: Int, secs: Double)] = [:]
         var active = Set<String>()
@@ -258,6 +266,8 @@ struct HistoryData {
             total: total, previous: previous,
             projects: projects.map { ($0.key, $0.value) }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 },
             projectUsage: projectUsage,
+            rawProjectUsage: rawProjectUsage,
+            projectMembers: projectMembers,
             models: models.map { (Fmt.modelName($0.key), $0.value.source, $0.value.output,
                                   $0.value.secs > 0 ? Double($0.value.timedOut) / $0.value.secs : nil) }
                 .filter { $0.2 > 0 }.sorted { $0.2 > $1.2 }.prefix(6).map { $0 },
@@ -270,6 +280,7 @@ struct HistoryData {
 struct HistoryView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var history = HistoryStore.shared
+    @ObservedObject private var projectRules = ProjectRulesStore.shared
     @AppStorage("historyRange") private var range: HistoryRange = .d30
     @AppStorage("historySource") private var source: SourceFilter = .all
     @AppStorage("historyMetric") private var metric: ChartMetric = .output
@@ -278,7 +289,9 @@ struct HistoryView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { ctx in
             let data = HistoryData.build(range: range, source: source, rows: history.rows,
-                                         messages: store.local?.messages ?? [], now: ctx.date)
+                                         messages: store.local?.messages ?? [], now: ctx.date,
+                                         resolveProject: projectRules.resolve)
+            let knownProjects = projectRules.knownProjects(local: store.local, historyRows: history.rows)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -288,7 +301,7 @@ struct HistoryView: View {
                     }
                     KPIRow(data: data)
                     UsageChartCard(data: data, metric: $metric)
-                    ProjectTrendCard(data: data, now: ctx.date)
+                    ProjectTrendCard(data: data, now: ctx.date, knownProjects: knownProjects)
                     HStack(alignment: .top, spacing: 16) {
                         QuotaHistoryCard(readings: history.quota, now: ctx.date)
                             .frame(maxWidth: .infinity)
@@ -376,7 +389,9 @@ struct HistoryView: View {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         return (store.local?.sessions ?? []).filter { s in
             source.includes(s.source) && s.end >= d.start && s.start < d.end
-                && (q.isEmpty || s.title.lowercased().contains(q) || s.project.lowercased().contains(q))
+                && (q.isEmpty || s.title.lowercased().contains(q)
+                    || s.project.lowercased().contains(q)
+                    || projectRules.resolve(s.project).lowercased().contains(q))
         }
     }
 
@@ -737,9 +752,15 @@ private struct QuotaHistoryCard: View {
 private struct ProjectTrendCard: View {
     let data: HistoryData
     let now: Date
+    let knownProjects: [String]
+    @ObservedObject private var projectRules = ProjectRulesStore.shared
     @State private var hiddenProjects: Set<String> = []
+    @State private var hiddenDrilldown: Set<String> = []
+    @State private var expandedGroups: Set<String> = []
+    @State private var drilldownGroup: String? = nil
     @State private var outputOnly = false
     @State private var cursor: Date? = Snapshot.projectCursor
+    @State private var showRulesPopover = false
 
     private struct Series: Identifiable {
         let id: String
@@ -749,17 +770,42 @@ private struct ProjectTrendCard: View {
         var total: Int { points.values.reduce(0, +) }
     }
 
-    var body: some View {
-        let series = data.projects.enumerated().map { index, project in
-            let colors: [Color] = [Theme.data, Theme.codex, Theme.live, .purple, .pink, .teal, .indigo, .brown]
-            let dashes: [[CGFloat]] = [[], [5, 3], [2, 3], [6, 3, 2, 3]]
-            return Series(id: project.name, color: colors[index % colors.count],
-                          dash: dashes[(index / colors.count) % dashes.count],
-                          points: data.projectUsage[project.name, default: [:]].mapValues { bucket in
-                              bucket.values.reduce(0) { $0 + (outputOnly ? $1.output : $1.total) }
-                          })
+    private func metricPoints(from usageMap: [Date: [Source: TokenCount]]) -> [Date: Int] {
+        usageMap.mapValues { bucket in
+            bucket.values.reduce(0) { $0 + (outputOnly ? $1.output : $1.total) }
         }
-        let visible = series.filter { !hiddenProjects.contains($0.id) }
+    }
+
+    private func buildSeries(names: [String], source: [String: [Date: [Source: TokenCount]]]) -> [Series] {
+        let colors: [Color] = [Theme.data, Theme.codex, Theme.live, .purple, .pink, .teal, .indigo, .brown]
+        let dashes: [[CGFloat]] = [[], [5, 3], [2, 3], [6, 3, 2, 3]]
+        let raw = names.map { name in (name: name, points: metricPoints(from: source[name, default: [:]])) }
+            .sorted { a, b in
+                let ta = a.points.values.reduce(0, +)
+                let tb = b.points.values.reduce(0, +)
+                return ta == tb ? a.name < b.name : ta > tb
+            }
+        return raw.enumerated().map { index, item in
+            Series(id: item.name, color: colors[index % colors.count],
+                   dash: dashes[(index / colors.count) % dashes.count],
+                   points: item.points)
+        }
+    }
+
+    var body: some View {
+        let activeDrillGroup: String? = drilldownGroup.flatMap { group in
+            let members = data.projectMembers[group] ?? [:]
+            return members.count > 1 ? group : nil
+        }
+        let series: [Series] = {
+            if let group = activeDrillGroup {
+                let memberNames = Array((data.projectMembers[group] ?? [:]).keys)
+                return buildSeries(names: memberNames, source: data.rawProjectUsage)
+            }
+            return buildSeries(names: data.projects.map(\.name), source: data.projectUsage)
+        }()
+        let activeHidden = activeDrillGroup != nil ? hiddenDrilldown : hiddenProjects
+        let visible = series.filter { !activeHidden.contains($0.id) }
         let dates = data.buckets.map(\.start).filter { $0 <= now }
         let picked = cursor.flatMap { target -> Date? in
             return dates.min { abs($0.timeIntervalSince(target)) < abs($1.timeIntervalSince(target)) }
@@ -768,10 +814,11 @@ private struct ProjectTrendCard: View {
         return Card {
             if !series.isEmpty {
                 HStack(alignment: .top, spacing: 20) {
-                    trend(visible, dates: dates, picked: picked)
+                    trend(visible, dates: dates, picked: picked, drillGroup: activeDrillGroup,
+                          drillTotal: activeDrillGroup != nil ? series.reduce(0) { $0 + $1.total } : nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    projectPicker(series, picked: picked)
-                        .frame(width: 245, alignment: .leading)
+                    projectPicker(series, picked: picked, drillGroup: activeDrillGroup)
+                        .frame(width: 300, alignment: .leading)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -791,16 +838,70 @@ private struct ProjectTrendCard: View {
             .font(.system(size: 14, weight: .semibold))
     }
 
-    private func projectPicker(_ series: [Series], picked: Date?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(L("按项目", "By project", ja: "プロジェクト別", ko: "프로젝트별"))
+    private func projectPicker(_ series: [Series], picked: Date?, drillGroup: String?) -> some View {
+        let isDrill = drillGroup != nil
+        let currentHidden = isDrill ? hiddenDrilldown : hiddenProjects
+        let groupTotal = max(1, series.reduce(0) { acc, item in
+            acc + (picked.map { d in item.points[d, default: 0] } ?? item.total)
+        })
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(isDrill
+                     ? L("子目录拆分", "Folder breakdown", ja: "フォルダ別内訳", ko: "폴더별 세부 내역")
+                     : L("按项目", "By project", ja: "プロジェクト別", ko: "프로젝트별"))
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button(L("全选", "Select all", ja: "すべて選択", ko: "모두 선택")) { hiddenProjects.removeAll() }
-                    .disabled(!series.contains { hiddenProjects.contains($0.id) })
-                Button(L("清空", "Clear", ja: "選択解除", ko: "선택 해제")) { hiddenProjects.formUnion(series.map(\.id)) }
-                    .disabled(series.allSatisfy { hiddenProjects.contains($0.id) })
+                if !isDrill {
+                    Button {
+                        showRulesPopover = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.triangle.merge")
+                                .font(.system(size: 10, weight: .semibold))
+                            if !projectRules.rules.isEmpty {
+                                Text("\(projectRules.rules.count)")
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(projectRules.rules.isEmpty ? Theme.text2 : Theme.data)
+                    }
+                    .fixedSize()
+                    .help(L("配置项目归并规则，将多个目录合并到同一项目统计",
+                            "Configure project grouping rules to merge multiple folders under one project",
+                            ja: "複数フォルダを 1 つのプロジェクトとして集計するルールを設定",
+                            ko: "여러 폴더를 하나의 프로젝트로 합산하는 규칙 설정"))
+                    .popover(isPresented: $showRulesPopover, arrowEdge: .top) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(L("项目归并规则", "Project grouping rules", ja: "プロジェクト統合ルール", ko: "프로젝트 병합 규칙"))
+                                    .font(.system(size: 13, weight: .semibold))
+                                Spacer()
+                                Button(L("完成", "Done", ja: "完了", ko: "완료")) { showRulesPopover = false }
+                                    .buttonStyle(.borderless)
+                                    .font(Theme.caption)
+                            }
+                            Text(L("支持 * 通配符（如 proj-* → proj）。仅在统计视图中合并，不影响原始目录和远程指令。",
+                                   "Supports * wildcards (e.g. proj-* → proj). Applied only to stats; raw folders and remote commands stay untouched.",
+                                   ja: "* ワイルドカード対応（例: proj-* → proj）。統計表示のみに適用され、元のフォルダやリモートコマンドには影響しません。",
+                                   ko: "* 와일드카드 지원(예: proj-* → proj). 통계 화면에만 적용되며 원본 폴더와 원격 명령에는 영향을 주지 않습니다."))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ProjectRulesEditorView(rulesStore: projectRules, knownProjects: knownProjects, compact: false)
+                        }
+                        .padding(14)
+                        .frame(width: 420)
+                    }
+                }
+                Button(L("全选", "Select all", ja: "すべて選択", ko: "모두 선택")) {
+                    if isDrill { hiddenDrilldown.removeAll() } else { hiddenProjects.removeAll() }
+                }
+                .disabled(!series.contains { currentHidden.contains($0.id) })
+                Button(L("清空", "Clear", ja: "選択解除", ko: "선택 해제")) {
+                    if isDrill { hiddenDrilldown.formUnion(series.map(\.id)) } else { hiddenProjects.formUnion(series.map(\.id)) }
+                }
+                .disabled(series.allSatisfy { currentHidden.contains($0.id) })
             }
             .buttonStyle(.borderless)
             .font(Theme.caption)
@@ -809,26 +910,138 @@ private struct ProjectTrendCard: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(series) { item in
-                        let selected = !hiddenProjects.contains(item.id)
+                        let selected = !currentHidden.contains(item.id)
                         let value = picked.map { item.points[$0, default: 0] } ?? item.total
-                        Button {
-                            if selected { hiddenProjects.insert(item.id) }
-                            else { hiddenProjects.remove(item.id) }
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: selected ? "checkmark.square.fill" : "square").foregroundStyle(selected ? item.color : Theme.text2)
-                                Text(projectName(item.id)).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(Fmt.tokens(value)).monospacedDigit().fixedSize()
+                        let members = isDrill ? [:] : (data.projectMembers[item.id] ?? [:])
+                        let hasMembers = !isDrill && members.count > 1
+                        let expanded = hasMembers && expandedGroups.contains(item.id)
+                        let isRawUnmerged = !isDrill && members.count == 1 && members.keys.first == item.id
+                        let others = series.map(\.id).filter { !$0.isEmpty && $0 != item.id }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Button {
+                                    if isDrill {
+                                        if selected { hiddenDrilldown.insert(item.id) } else { hiddenDrilldown.remove(item.id) }
+                                    } else {
+                                        if selected { hiddenProjects.insert(item.id) } else { hiddenProjects.remove(item.id) }
+                                    }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: selected ? "checkmark.square.fill" : "square").foregroundStyle(selected ? item.color : Theme.text2)
+                                        Text(projectName(item.id)).lineLimit(1).truncationMode(.middle)
+                                        Spacer(minLength: 4)
+                                        if isDrill {
+                                            let pct = Int((Double(value) / Double(groupTotal) * 100).rounded())
+                                            Text("\(Fmt.tokens(value)) · \(pct)%").monospacedDigit().fixedSize()
+                                        } else {
+                                            Text(Fmt.tokens(value)).monospacedDigit().fixedSize()
+                                        }
+                                    }
+                                    .font(Theme.caption)
+                                    .foregroundStyle(selected ? Color.primary : Theme.text2)
+                                    .padding(5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .help(isDrill ? projectName(item.id) : (ProjectGroupFormatting.membersHelp(group: item.id, members: members) ?? projectName(item.id)))
+
+                                if hasMembers {
+                                    Button {
+                                        if expanded { expandedGroups.remove(item.id) } else { expandedGroups.insert(item.id) }
+                                    } label: {
+                                        HStack(spacing: 2) {
+                                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                                .font(.system(size: 8, weight: .semibold))
+                                            Text("\(members.count)")
+                                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                        }
+                                        .foregroundStyle(expanded ? Theme.data : Theme.text2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Theme.divider.opacity(expanded ? 0.9 : 0.6)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L("展开查看子目录明细", "Expand to inspect folder breakdown", ja: "展開してフォルダ別内訳を表示", ko: "펼쳐서 폴더별 세부 내역 보기"))
+                                }
                             }
-                            .font(Theme.caption)
-                            .foregroundStyle(selected ? Color.primary : Theme.text2)
-                            .padding(5)
-                            .contentShape(Rectangle())
+                            .contextMenu {
+                                if hasMembers {
+                                    Button(L("拆分查看子目录曲线", "Split folder trend lines", ja: "フォルダ別推移に分割", ko: "폴더별 추이 분할 보기")) {
+                                        drilldownGroup = item.id
+                                        hiddenDrilldown.removeAll()
+                                    }
+                                    Button(expanded
+                                           ? L("收起子目录明细", "Hide folder breakdown", ja: "フォルダ内訳を閉じる", ko: "폴더 세부 내역 접기")
+                                           : L("展开子目录明细", "Show folder breakdown", ja: "フォルダ内訳を表示", ko: "폴더 세부 내역 펼치기")) {
+                                        if expanded { expandedGroups.remove(item.id) } else { expandedGroups.insert(item.id) }
+                                    }
+                                }
+                                if isRawUnmerged && !item.id.isEmpty && !others.isEmpty {
+                                    Menu(L("合并到…", "Merge into…", ja: "統合先…", ko: "병합 대상…")) {
+                                        ForEach(Array(others.prefix(15)), id: \.self) { dest in
+                                            Button(dest) {
+                                                projectRules.add(pattern: item.id, target: dest)
+                                            }
+                                        }
+                                    }
+                                }
+                                if !isDrill {
+                                    Button(L("管理项目归并规则…", "Manage project grouping…", ja: "プロジェクト統合ルールを管理…", ko: "프로젝트 병합 규칙 관리…")) {
+                                        showRulesPopover = true
+                                    }
+                                }
+                            }
+
+                            if expanded {
+                                let memberEntries: [(name: String, value: Int)] = members.keys.map { raw in
+                                    let pts = metricPoints(from: data.rawProjectUsage[raw, default: [:]])
+                                    let v = picked.map { pts[$0, default: 0] } ?? pts.values.reduce(0, +)
+                                    return (raw, v)
+                                }.sorted { $0.value == $1.value ? $0.name < $1.name : $0.value > $1.value }
+                                let subTotal = max(1, memberEntries.reduce(0) { $0 + $1.value })
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(L("共 \(memberEntries.count) 个目录", "\(memberEntries.count) folders",
+                                               ja: "\(memberEntries.count) 件のフォルダ", ko: "폴더 \(memberEntries.count)개"))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(Theme.text2)
+                                        Spacer()
+                                        Button(L("拆分曲线 →", "Split trends →", ja: "内訳推移 →", ko: "세부 추이 →")) {
+                                            drilldownGroup = item.id
+                                            hiddenDrilldown.removeAll()
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(Theme.data)
+                                    }
+                                    ForEach(memberEntries, id: \.name) { m in
+                                        let pct = Int((Double(m.value) / Double(subTotal) * 100).rounded())
+                                        HStack(spacing: 6) {
+                                            Text(m.name)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Spacer(minLength: 4)
+                                            Text("\(Fmt.tokens(m.value)) · \(pct)%")
+                                                .monospacedDigit()
+                                                .fixedSize()
+                                        }
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.text2)
+                                        .help("\(m.name) · \(Fmt.tokens(m.value)) (\(pct)%)")
+                                    }
+                                }
+                                .padding(.leading, 10)
+                                .padding(.vertical, 5)
+                                .padding(.trailing, 4)
+                                .overlay(alignment: .leading) {
+                                    Rectangle().fill(Theme.divider).frame(width: 2)
+                                }
+                                .padding(.leading, 16)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(projectName(item.id))
                     }
                 }
             }
@@ -836,7 +1049,7 @@ private struct ProjectTrendCard: View {
         }
     }
 
-    private func trend(_ series: [Series], dates: [Date], picked: Date?) -> some View {
+    private func trend(_ series: [Series], dates: [Date], picked: Date?, drillGroup: String?, drillTotal: Int?) -> some View {
         let labelStep = max(1, (dates.count + 6) / 7)
         let axisDates = dates.enumerated().filter {
             $0.offset.isMultiple(of: labelStep) || $0.offset == dates.count - 1
@@ -845,7 +1058,29 @@ private struct ProjectTrendCard: View {
         let limit = Int(niceMax(Double(maximum), minimum: 2))
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                title
+                if let drillGroup {
+                    HStack(spacing: 8) {
+                        Button {
+                            drilldownGroup = nil
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                                Text(L("全部项目", "All projects", ja: "すべてのプロジェクト", ko: "모든 프로젝트"))
+                            }
+                            .font(Theme.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.divider))
+                        }
+                        .buttonStyle(.plain)
+                        Text("\(drillGroup) · \(Fmt.tokens(drillTotal ?? 0))")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                } else {
+                    title
+                }
                 Spacer()
                 Picker(L("用量口径", "Token metric", ja: "トークン指標", ko: "토큰 지표"), selection: $outputOnly) {
                     Text(L("总 token", "Total tokens", ja: "合計トークン", ko: "총 토큰")).tag(false)
@@ -989,11 +1224,15 @@ private struct BarRow: View {
     var valueWidth: CGFloat = 64
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle).frame(width: 96, alignment: .leading)
-            UsageBar(fraction: fraction, marker: nil, color: color, height: 4)
-            Text(value).font(.system(size: 12).monospacedDigit()).lineLimit(1).frame(width: valueWidth, alignment: .trailing)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 6)
+                Text(value).font(.system(size: 12).monospacedDigit()).lineLimit(1).fixedSize()
+            }
+            UsageBar(fraction: fraction, marker: nil, color: color, height: 3.5)
         }
+        .help("\(name) · \(value)")
     }
 }
 
@@ -1103,12 +1342,15 @@ private struct SessionTableRow: View {
     let now: Date
     let top: Int
     let columns: SessionColumns
+    @ObservedObject private var projectRules = ProjectRulesStore.shared
     @State private var hovering = false
 
     var body: some View {
         let s = session
         let c = columns
         let active = s.isActive(now: now)
+        let resolvedProject = projectRules.resolve(s.project)
+        let projectHelp = resolvedProject != s.project ? "\(s.project) → \(resolvedProject)" : s.project
         HStack(spacing: SessionColumns.spacing) {
             HStack(spacing: 5) {
                 Circle().fill(active ? Theme.live : Theme.inkSoft).frame(width: 7, height: 7)
@@ -1120,7 +1362,7 @@ private struct SessionTableRow: View {
             Text(s.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                 .frame(width: c.title, alignment: .leading).help(s.title)
             Text(s.project).lineLimit(1).truncationMode(.middle)
-                .frame(width: c.project, alignment: .leading).help(s.project)
+                .frame(width: c.project, alignment: .leading).help(projectHelp)
             HStack(spacing: 5) {
                 Circle().fill(s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : Theme.data).frame(width: 7, height: 7)
                 Text(s.sourceLabel).lineLimit(1)

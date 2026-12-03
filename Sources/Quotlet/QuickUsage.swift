@@ -150,8 +150,10 @@ private struct SessionRow: View {
 
 struct StatsTab: View {
     @EnvironmentObject var store: Store
+    @ObservedObject private var projectRules = ProjectRulesStore.shared
     let now: Date
     @AppStorage("statsDays") private var days: Int = 7
+    @State private var expandedProjects: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -174,7 +176,8 @@ struct StatsTab: View {
         let sessions = l.sessions(since: since)
         let daily = l.daily(days: days, now: now)
         let models = l.models(since: since).filter { $0.tokens.total > 0 }
-        let projects = Array(l.projects(since: since).filter { $0.tokens > 0 }.prefix(5))
+        let allProjects = l.projects(since: since, resolve: projectRules.resolve).filter { $0.tokens > 0 }
+        let projects = Array(allProjects.prefix(5))
         let total = models.reduce(0) { $0 + $1.tokens.total }
         let activeDays = daily.filter { $0.tokens.total > 0 }.count
         let longest = sessions.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0
@@ -196,8 +199,76 @@ struct StatsTab: View {
         if !projects.isEmpty {
             SectionBlock(title: L("按项目", "By project", ja: "プロジェクト別", ko: "프로젝트별")) {
                 let top = projects.first?.tokens ?? 1
+                let targets = allProjects.map(\.project).filter { !$0.isEmpty }
                 ForEach(projects) { p in
-                    ShareRow(name: p.project, value: Fmt.tokens(p.tokens), fraction: Double(p.tokens) / Double(max(1, top)))
+                    let sortedMembers = p.members
+                        .filter { !$0.key.isEmpty && $0.value > 0 }
+                        .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+                    let hasMembers = sortedMembers.count > 1
+                    let expanded = hasMembers && expandedProjects.contains(p.project)
+                    VStack(alignment: .leading, spacing: 5) {
+                        ShareRow(name: p.project, value: Fmt.tokens(p.tokens),
+                                 fraction: Double(p.tokens) / Double(max(1, top)),
+                                 expandCount: hasMembers ? sortedMembers.count : nil,
+                                 expanded: expanded,
+                                 onToggleExpand: hasMembers ? {
+                                     if expandedProjects.contains(p.project) { expandedProjects.remove(p.project) }
+                                     else { expandedProjects.insert(p.project) }
+                                 } : nil)
+                            .help(ProjectGroupFormatting.membersHelp(group: p.project, members: p.members) ?? p.project)
+                            .contextMenu {
+                                let isRawUnmerged = p.members.count == 1 && p.members.keys.first == p.project
+                                let others = targets.filter { $0 != p.project }
+                                if isRawUnmerged && !p.project.isEmpty && !others.isEmpty {
+                                    Menu(L("合并到…", "Merge into…", ja: "統合先…", ko: "병합 대상…")) {
+                                        ForEach(Array(others.prefix(12)), id: \.self) { dest in
+                                            Button(dest) {
+                                                projectRules.add(pattern: p.project, target: dest)
+                                            }
+                                        }
+                                    }
+                                }
+                                if hasMembers {
+                                    Button(expanded
+                                           ? L("收起子目录明细", "Hide folder breakdown", ja: "フォルダ内訳を閉じる", ko: "폴더 세부 내역 접기")
+                                           : L("展开子目录明细", "Show folder breakdown", ja: "フォルダ内訳を表示", ko: "폴더 세부 내역 펼치기")) {
+                                        if expanded { expandedProjects.remove(p.project) }
+                                        else { expandedProjects.insert(p.project) }
+                                    }
+                                }
+                            }
+                        if expanded {
+                            let groupTotal = max(1, p.tokens)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(sortedMembers, id: \.key) { member in
+                                    let pct = Int((Double(member.value) / Double(groupTotal) * 100).rounded())
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(member.key)
+                                                .font(Theme.caption)
+                                                .foregroundStyle(Theme.text2)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            Spacer(minLength: 8)
+                                            Text("\(Fmt.tokens(member.value)) · \(pct)%")
+                                                .font(.system(size: 10.5).monospacedDigit())
+                                                .foregroundStyle(Theme.text2)
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                        }
+                                        UsageBar(fraction: Double(member.value) / Double(groupTotal),
+                                                 marker: nil, color: Theme.data.opacity(0.65), height: 2.5)
+                                    }
+                                    .help("\(member.key) · \(Fmt.tokens(member.value)) (\(pct)%)")
+                                }
+                            }
+                            .padding(.leading, 10)
+                            .padding(.vertical, 4)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(Theme.divider).frame(width: 2)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -230,12 +301,49 @@ private struct ShareRow: View {
     let name: String
     let value: String
     let fraction: Double
+    var expandCount: Int? = nil
+    var expanded: Bool = false
+    var onToggleExpand: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(name).font(Theme.body).lineLimit(1).frame(width: 96, alignment: .leading)
-            UsageBar(fraction: fraction, marker: nil, color: Theme.data, height: 4)
-            Text(value).font(Theme.number).frame(width: 56, alignment: .trailing)
+        let row = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                if let count = expandCount {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Theme.text2)
+                        .frame(width: 8)
+                    Text(name)
+                        .font(Theme.body)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 0.5)
+                        .background(Capsule().fill(Theme.divider))
+                        .fixedSize()
+                } else {
+                    Text(name)
+                        .font(Theme.body)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(Theme.number)
+                    .fixedSize()
+            }
+            UsageBar(fraction: fraction, marker: nil, color: Theme.data, height: 3.5)
+        }
+        .contentShape(Rectangle())
+
+        if let onToggleExpand {
+            Button(action: onToggleExpand) { row }
+                .buttonStyle(.plain)
+        } else {
+            row
         }
     }
 }

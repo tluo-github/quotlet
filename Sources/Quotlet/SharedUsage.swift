@@ -179,6 +179,7 @@ final class SharedCloud: ObservableObject {
         if !force && Date().timeIntervalSince(lastFetch) < Self.interval - 5 { return }
         fetching = true
         lastFetch = Date()
+        ProjectRulesStore.shared.syncFromCloud()
         let day = Self.dayString(Date())
         Task {
             defer { fetching = false }

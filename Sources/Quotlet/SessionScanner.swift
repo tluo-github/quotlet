@@ -55,6 +55,7 @@ struct ProjectShare: Identifiable {
     var id: String { project }
     let project: String
     let tokens: Int
+    var members: [String: Int] = [:]
 }
 
 struct SessionSummary: Identifiable {
@@ -127,10 +128,16 @@ struct LocalSnapshot {
         sessions.filter { $0.end >= since }
     }
 
-    func projects(since: Date) -> [ProjectShare] {
+    func projects(since: Date, resolve: (String) -> String = { $0 }) -> [ProjectShare] {
         var by: [String: Int] = [:]
-        for m in messages where m.ts >= since { by[m.project, default: 0] += m.tokens.total }
-        return by.map { ProjectShare(project: $0.key, tokens: $0.value) }.sorted { $0.tokens > $1.tokens }
+        var membersBy: [String: [String: Int]] = [:]
+        for m in messages where m.ts >= since {
+            let group = resolve(m.project)
+            by[group, default: 0] += m.tokens.total
+            membersBy[group, default: [:]][m.project, default: 0] += m.tokens.total
+        }
+        return by.map { ProjectShare(project: $0.key, tokens: $0.value, members: membersBy[$0.key] ?? [:]) }
+            .sorted { $0.tokens == $1.tokens ? $0.project < $1.project : $0.tokens > $1.tokens }
     }
 
     func models(since: Date) -> [ModelShare] {
