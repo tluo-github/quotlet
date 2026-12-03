@@ -958,9 +958,10 @@ private struct ProjectTrendCard: View {
                                                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                                         }
                                         .foregroundStyle(expanded ? Theme.data : Theme.text2)
-                                        .padding(.horizontal, 5)
+                                        .padding(.horizontal, 5.5)
                                         .padding(.vertical, 2)
-                                        .background(Capsule().fill(Theme.divider.opacity(expanded ? 0.9 : 0.6)))
+                                        .background(Capsule().fill(expanded ? Theme.data.opacity(0.12) : Theme.hover))
+                                        .overlay(Capsule().strokeBorder(expanded ? Theme.data.opacity(0.22) : Theme.hairline, lineWidth: 0.8))
                                     }
                                     .buttonStyle(.plain)
                                     .help(L("展开查看子目录明细", "Expand to inspect folder breakdown", ja: "展開してフォルダ別内訳を表示", ko: "펼쳐서 폴더별 세부 내역 보기"))
