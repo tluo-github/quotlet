@@ -210,6 +210,7 @@ struct StatsTab: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ShareRow(name: p.project, value: Fmt.tokens(p.tokens),
                                      fraction: Double(p.tokens) / Double(max(1, top)),
+                                     sourceSegments: Self.sourceSegments(p.bySource, scale: max(1, top)),
                                      expandCount: hasMembers ? sortedMembers.count : nil,
                                      expanded: expanded,
                                      onToggleExpand: hasMembers ? {
@@ -260,8 +261,13 @@ struct StatsTab: View {
                                                     .foregroundStyle(Theme.text2)
                                                     .frame(width: 30, alignment: .trailing)
                                             }
-                                            UsageBar(fraction: Double(member.value) / Double(groupTotal),
-                                                     marker: nil, color: Theme.data, height: 2.5)
+                                            let segs = Self.sourceSegments(p.memberSources[member.key] ?? [:], scale: groupTotal)
+                                            if !segs.isEmpty {
+                                                SegmentedUsageBar(segments: segs, height: 2.5)
+                                            } else {
+                                                UsageBar(fraction: Double(member.value) / Double(groupTotal),
+                                                         marker: nil, color: Theme.data, height: 2.5)
+                                            }
                                         }
                                     }
                                 }
@@ -281,10 +287,12 @@ struct StatsTab: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(notableModels) { m in
                         let pct = Double(m.tokens.total) / Double(max(1, total)) * 100
+                        let barColor: Color = m.source == .codex ? Theme.codex : m.source == .gemini ? Theme.gemini : Theme.data
                         ShareRow(name: Fmt.modelName(m.model),
                                  value: Fmt.tokens(m.tokens.total),
                                  secondaryValue: String(format: "%.0f%%", pct),
-                                 fraction: pct / 100)
+                                 fraction: pct / 100,
+                                 color: barColor)
                     }
                 }
             }
@@ -292,6 +300,15 @@ struct StatsTab: View {
 
         Text(L("来自本机日志，同一条回复只算一次。", "From local logs; each reply is counted once.", ja: "ローカルログから集計。同じ返信は 1 回だけ数えます。", ko: "로컬 로그 기준이며 같은 응답은 한 번만 셉니다."))
             .font(Theme.caption)
+    }
+
+    private static func sourceSegments(_ bySource: [Source: Int], scale: Int) -> [(color: Color, fraction: Double)] {
+        let denom = Double(max(1, scale))
+        let order: [(Source, Color)] = [(.claude, Theme.data), (.codex, Theme.codex), (.gemini, Theme.gemini)]
+        return order.compactMap { src, color in
+            guard let v = bySource[src], v > 0 else { return nil }
+            return (color, Double(v) / denom)
+        }
     }
 
     private func statsLine(sessions: Int, activeDays: Int, longest: TimeInterval, model: String?) -> String {
@@ -310,6 +327,8 @@ private struct ShareRow: View {
     let value: String
     var secondaryValue: String? = nil
     let fraction: Double
+    var color: Color = Theme.data
+    var sourceSegments: [(color: Color, fraction: Double)] = []
     var expandCount: Int? = nil
     var expanded: Bool = false
     var onToggleExpand: (() -> Void)? = nil
@@ -346,7 +365,11 @@ private struct ShareRow: View {
                         .frame(width: 32, alignment: .trailing)
                 }
             }
-            UsageBar(fraction: fraction, marker: nil, color: Theme.data, height: 3)
+            if !sourceSegments.isEmpty {
+                SegmentedUsageBar(segments: sourceSegments, height: 3)
+            } else {
+                UsageBar(fraction: fraction, marker: nil, color: color, height: 3)
+            }
         }
         .contentShape(Rectangle())
 
@@ -356,6 +379,34 @@ private struct ShareRow: View {
         } else {
             row
         }
+    }
+}
+
+/// 按来源分色堆叠的胶囊进度条（单来源时自动呈现纯色，多来源时按比例分色）。
+private struct SegmentedUsageBar: View {
+    let segments: [(color: Color, fraction: Double)]
+    var height: CGFloat = 3
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.track)
+                HStack(spacing: 0) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        let f = max(0, min(1, seg.fraction))
+                        if f > 0 {
+                            Rectangle()
+                                .fill(seg.color)
+                                .frame(width: max(height, f * w))
+                        }
+                    }
+                }
+                .frame(maxWidth: w, alignment: .leading)
+                .clipShape(Capsule())
+            }
+        }
+        .frame(height: height)
     }
 }
 

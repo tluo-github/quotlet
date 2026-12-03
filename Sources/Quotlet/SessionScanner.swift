@@ -55,7 +55,9 @@ struct ProjectShare: Identifiable {
     var id: String { project }
     let project: String
     let tokens: Int
+    var bySource: [Source: Int] = [:]
     var members: [String: Int] = [:]
+    var memberSources: [String: [Source: Int]] = [:]
 }
 
 struct SessionSummary: Identifiable {
@@ -85,6 +87,7 @@ struct ModelShare: Identifiable {
     var id: String { model }
     let model: String
     let tokens: TokenCount
+    var source: Source = .claude
 }
 
 struct LocalSnapshot {
@@ -130,20 +133,35 @@ struct LocalSnapshot {
 
     func projects(since: Date, resolve: (String) -> String = { $0 }) -> [ProjectShare] {
         var by: [String: Int] = [:]
+        var sourceBy: [String: [Source: Int]] = [:]
         var membersBy: [String: [String: Int]] = [:]
+        var memberSourcesBy: [String: [String: [Source: Int]]] = [:]
         for m in messages where m.ts >= since {
             let group = resolve(m.project)
-            by[group, default: 0] += m.tokens.total
-            membersBy[group, default: [:]][m.project, default: 0] += m.tokens.total
+            let tok = m.tokens.total
+            by[group, default: 0] += tok
+            sourceBy[group, default: [:]][m.source, default: 0] += tok
+            membersBy[group, default: [:]][m.project, default: 0] += tok
+            memberSourcesBy[group, default: [:]][m.project, default: [:]][m.source, default: 0] += tok
         }
-        return by.map { ProjectShare(project: $0.key, tokens: $0.value, members: membersBy[$0.key] ?? [:]) }
-            .sorted { $0.tokens == $1.tokens ? $0.project < $1.project : $0.tokens > $1.tokens }
+        return by.map {
+            ProjectShare(project: $0.key, tokens: $0.value,
+                         bySource: sourceBy[$0.key] ?? [:],
+                         members: membersBy[$0.key] ?? [:],
+                         memberSources: memberSourcesBy[$0.key] ?? [:])
+        }
+        .sorted { $0.tokens == $1.tokens ? $0.project < $1.project : $0.tokens > $1.tokens }
     }
 
     func models(since: Date) -> [ModelShare] {
-        var by: [String: TokenCount] = [:]
-        for m in messages where m.ts >= since { by[m.model, default: TokenCount()] += m.tokens }
-        return by.map { ModelShare(model: $0.key, tokens: $0.value) }.sorted { $0.tokens.total > $1.tokens.total }
+        var by: [String: (tokens: TokenCount, source: Source)] = [:]
+        for m in messages where m.ts >= since {
+            var entry = by[m.model] ?? (TokenCount(), m.source)
+            entry.tokens += m.tokens
+            by[m.model] = entry
+        }
+        return by.map { ModelShare(model: $0.key, tokens: $0.value.tokens, source: $0.value.source) }
+            .sorted { $0.tokens.total > $1.tokens.total }
     }
 
     /// 最近 days 天每天的 token（北京时间自然日），最早的在前。
