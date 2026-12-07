@@ -9,8 +9,8 @@ struct ContentView: View {
     @ObservedObject private var cloud = Cloud.shared
     @State private var tab: Tab
     @State private var showSettings: Bool
-    /// 固定弹窗高度，让顶边贴住状态栏；内容超出时由内层滚动区域承载。
-    static let panelHeight: CGFloat = min(660, (NSScreen.main?.visibleFrame.height ?? 900) - 24)
+    /// 固定弹窗高度，让顶边贴住状态栏；适配 3+ Google 账号及展开视图免滚动，小屏按可见区自适应封顶。
+    static let panelHeight: CGFloat = min(820, (NSScreen.main?.visibleFrame.height ?? 960) - 24)
 
     init(startInSettings: Bool = false, initialTab: Tab = .usage) {
         _showSettings = State(initialValue: startInSettings)
@@ -37,16 +37,16 @@ struct ContentView: View {
                     .id(store.language)
             } else {
                 header
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 11)
                     .padding(.bottom, 6)
 
                 TabBar(options: Tab.allCases.map { ($0, $0.title) }, selection: $tab)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 12)
                     .padding(.bottom, 6)
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 11) {
                             if let err = cloud.errorMessage {
                                 Banner(text: L("登录失败：", "Sign-in failed: ", ja: "ログインに失敗しました：", ko: "로그인 실패: ") + err,
                                        actionTitle: L("重试", "Try again", ja: "再試行", ko: "다시 시도")) { cloud.signIn() }
@@ -59,7 +59,7 @@ struct ContentView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 14)
                         .padding(.top, 6)
                         .padding(.bottom, 14)
                     }
@@ -74,7 +74,7 @@ struct ContentView: View {
                 footer
             }
         }
-        .frame(width: 360, height: Self.panelHeight)
+        .frame(width: 320, height: Self.panelHeight)
         .background(PanelBackdrop().ignoresSafeArea())
         .onAppear { store.refreshIfStale() }
     }
@@ -136,19 +136,19 @@ struct FooterButton: View {
     }
 }
 
-/// macOS 原生毛玻璃面板底：底层用 `.hudWindow` 模糊，叠加一层轻提亮罩层，
-/// 避免浅色模式下压在深色窗口前泛成灰暗的水泥灰，同时保留通透层次。
+/// macOS 原生毛玻璃面板底：使用 `.popover` 亮洁材质叠加轻暖白罩层，
+/// 浅色模式下明亮清透不发灰，深色模式下沉稳通透。
 private struct PanelBackdrop: View {
     var body: some View {
         ZStack {
-            VisualEffectBackdrop(material: .hudWindow)
+            VisualEffectBackdrop(material: .popover)
             Theme.panelTint
         }
     }
 }
 
 private struct VisualEffectBackdrop: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
+    var material: NSVisualEffectView.Material = .popover
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -517,11 +517,11 @@ struct ProviderGroup: View {
 
     private func heroPercentColor(session: LimitItem, weekly: LimitItem?) -> Color {
         let level = Level(percent: session.percent, severity: session.severity)
-        // 周额度已满 100% 且 5h 为 0% 时，不再用鲜绿显示 0%，避免与下方红色 100% 语义冲突
-        if session.percent == 0, let w = weekly, w.percent >= 100 {
+        // 未使用（0%）时退为次要灰，避免空条抢眼；仅在偏高 / 触顶时用琥珀 / 绯红高亮。
+        if session.percent == 0 {
             return Theme.text2
         }
-        return level.color
+        return level.valueColor
     }
 
     var body: some View {
@@ -660,7 +660,7 @@ struct TodayBlock: View {
                     TodayMetric(label: L("输入 · 含缓存", "Input · incl. cache", ja: "入力 · キャッシュ込", ko: "입력 · 캐시 포함"), value: Fmt.tokens(st.inputAll))
                     TodayMetric(label: L("请求", "Requests", ja: "リクエスト", ko: "요청"), value: Fmt.count(st.requests))
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     speedSummary(label: L("平均", "Avg", ja: "平均", ko: "평균"), value: st.avgSpeed.map { Fmt.speed($0) } ?? "—")
                     Spacer(minLength: 4)
                     if st.peakSpeed > 0, let at = st.peakAt {
@@ -668,13 +668,14 @@ struct TodayBlock: View {
                             .help(L("峰值时刻 \(Fmt.time(at))", "Peak at \(Fmt.time(at))", ja: "最高速度の時刻 \(Fmt.time(at))", ko: "최고 속도 시각 \(Fmt.time(at))"))
                     }
                     Spacer(minLength: 4)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(L("API 等值", "API equiv.", ja: "API 換算", ko: "API 환산"))
                         Text(costText(st)).monospacedDigit()
                     }
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.text2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .help(costHelp(st))
                 }
             }
@@ -682,7 +683,7 @@ struct TodayBlock: View {
             ThroughputView(snapshot: local, isLoading: false, now: now)
             if let all = SharedCloud.shared.todayTotal(now: now) {
                 Hairline()
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "icloud")
                     Text(L("全部 \(SharedCloud.shared.macCount) 台 Mac", "All \(SharedCloud.shared.macCount) Macs",
                            ja: "全 \(SharedCloud.shared.macCount) 台の Mac", ko: "Mac \(SharedCloud.shared.macCount)대 전체"))
@@ -696,6 +697,7 @@ struct TodayBlock: View {
                 .font(.system(size: 10.5)).monospacedDigit()
                 .foregroundStyle(Theme.text2)
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
                 .help(L("Quotlet Cloud 合并的今日用量：每台 Mac 各自上报，同一会话只算一次。",
                         "Today's usage merged by Quotlet Cloud: each Mac reports its own logs, and a session is counted once.",
                         ja: "Quotlet Cloud で合算した今日の使用量です。各 Mac が自分のログを報告し、同じセッションは 1 回だけ数えます。",
@@ -900,9 +902,9 @@ struct LimitRow: View {
                      ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
         } ?? rowHelp
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5.5) {
             if compactHero {
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 6)
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 5)
                     .help(barHelp)
             } else {
                 HStack(spacing: 6) {
@@ -910,25 +912,23 @@ struct LimitRow: View {
                     Spacer(minLength: 4)
                     Text(item.percentText)
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(level.color)
+                        .foregroundStyle(item.percent == 0 ? Theme.text2 : level.valueColor)
                 }
                 .help(rowHelp)
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 5.5)
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 4.5)
                     .help(barHelp)
             }
 
             if item.resetsAt != nil || weekly != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if let reset = item.resetsAt {
-                        if reset > now {
-                            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text(Fmt.countdown(to: reset, now: now))
-                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Theme.time)
-                                Text("· \(Fmt.time(reset))")
-                                    .font(.system(size: 10.5).monospacedDigit())
-                                    .foregroundStyle(Theme.text2)
-                            }
+                        if let parts = Fmt.countdownParts(to: reset, now: now) {
+                            (
+                                Text(parts.prefix).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                + Text(parts.duration).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(Theme.time)
+                                + Text(parts.suffix).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                + Text(" · \(Fmt.time(reset))").font(.system(size: 10.5).monospacedDigit()).foregroundColor(Theme.text2)
+                            )
                             .lineLimit(1)
                             .help(quotaResetLabel(reset, now: now, estimated: estimatedReset))
                         } else {

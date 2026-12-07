@@ -25,49 +25,46 @@ extension Color {
 }
 
 enum Theme {
-    // 数据正文使用不透明前景色，次要说明文字拉开明确灰度层级（在玻璃底上依然保持高对比度）。
-    static let text = Color.dynamic(light: 0x000000, dark: 0xF5F5F5)
-    static let text2 = Color.dynamic(light: 0x5C5C60, dark: 0xA2A2A8)
+    // 数据正文使用暖炭黑 / 亮白，次要说明拉开明确中性灰层级，在亮洁磨砂底上清透锐利。
+    static let text = Color.dynamic(light: 0x18181B, dark: 0xF4F4F6)
+    static let text2 = Color.dynamic(light: 0x6E6E73, dark: 0x9A9AA2)
 
-    // 中性色：半透明混合色在毛玻璃与纯色窗口下都能自然融合
-    static let surface = Color.dynamic(light: 0xFAFAF8, dark: 0x1C1C1E)                                // 独立窗口底（历史页）
-    static let ink = Color.dynamic(light: 0x1F1F1E, dark: 0xF2F2F0)                                    // 墨色：选中 / 头像
-    static let inkSoft = Color.dynamic(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.18) // 图表里未选中的柱子
-    static let track = Color.dynamic(light: 0x000000, lightAlpha: 0.09, dark: 0xFFFFFF, darkAlpha: 0.13)   // 进度条底槽
-    static let hairline = Color.dynamic(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.09) // 细分隔线
-    static let hover = Color.dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.09)
+    // 中性色：暖白微透底 + 精致石墨墨色，避免浅色模式泛成冷灰水泥底
+    static let surface = Color.dynamic(light: 0xFAFAF8, dark: 0x1C1C1E)                                  // 独立窗口底（历史页）
+    static let ink = Color.dynamic(light: 0x1F1F22, dark: 0xF2F2F4)                                    // 墨色：选中 / 头像
+    static let barNormal = Color.dynamic(light: 0x2D9D62, dark: 0x45C982)                              // 正常额度条：柔和自然翡翠绿，清爽不刺眼
+    static let inkSoft = Color.dynamic(light: 0x000000, lightAlpha: 0.13, dark: 0xFFFFFF, darkAlpha: 0.17) // 图表里未选中的柱子
+    static let track = Color.dynamic(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.12)  // 进度条底槽
+    static let hairline = Color.dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.08) // 细分隔线
+    static let hover = Color.dynamic(light: 0x000000, lightAlpha: 0.05, dark: 0xFFFFFF, darkAlpha: 0.08)
     static let group = Color.dynamic(light: 0xFFFFFF, dark: 0x252527)                                  // 独立窗口分组容器
-    static let glassCard = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.94, dark: 0xFFFFFF, darkAlpha: 0.075) // 亮白轻磨砂内模块，兼顾通透与白底图标融合
-    static let panelTint = Color.dynamic(light: 0xF7F7F9, lightAlpha: 0.80, dark: 0x161618, darkAlpha: 0.44) // 亮洁毛玻璃罩层，无白卡片时依然清透干净
-    static let glassRimTop = Color.dynamic(light: 0x000000, lightAlpha: 0.045, dark: 0xFFFFFF, darkAlpha: 0.15)
-    static let glassRimBottom = Color.dynamic(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.04)
-    static let glassShadow = Color.dynamic(light: 0x000000, lightAlpha: 0.045, dark: 0x000000, darkAlpha: 0.24)
-    static let segmentTrack = Color.dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0x000000, darkAlpha: 0.30) // 顶部分段栏底槽
-    static let segmentActive = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.95, dark: 0xFFFFFF, darkAlpha: 0.15) // 顶部分段栏选中态
-    static let divider = Color.dynamic(light: 0x000000, lightAlpha: 0.12, dark: 0xFFFFFF, darkAlpha: 0.14) // 较明显分割线
-    static let marker = Color.dynamic(light: 0x000000, lightAlpha: 0.36, dark: 0xFFFFFF, darkAlpha: 0.44)  // 时间进度刻度
+    static let glassCard = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.94, dark: 0xFFFFFF, darkAlpha: 0.075)
+    static let panelTint = Color.dynamic(light: 0xFCFCFA, lightAlpha: 0.86, dark: 0x1A1A1D, darkAlpha: 0.62) // 通透亮洁的暖白 / 深烟熏磨砂罩层
+    static let glassRimTop = Color.dynamic(light: 0x000000, lightAlpha: 0.04, dark: 0xFFFFFF, darkAlpha: 0.14)
+    static let glassRimBottom = Color.dynamic(light: 0x000000, lightAlpha: 0.07, dark: 0xFFFFFF, darkAlpha: 0.04)
+    static let glassShadow = Color.dynamic(light: 0x000000, lightAlpha: 0.05, dark: 0x000000, darkAlpha: 0.26)
+    static let segmentTrack = Color.dynamic(light: 0x000000, lightAlpha: 0.048, dark: 0x000000, darkAlpha: 0.28) // 顶部分段栏底槽
+    static let segmentActive = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.96, dark: 0xFFFFFF, darkAlpha: 0.14) // 顶部分段栏选中态
+    static let divider = Color.dynamic(light: 0x000000, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.13) // 较明显分割线
+    static let marker = Color.dynamic(light: 0x000000, lightAlpha: 0.34, dark: 0xFFFFFF, darkAlpha: 0.42)  // 时间进度刻度
 
-    // 数据色：Claude 珊瑚橙，只用在图表（统计页柱状图、模型占比）和 Pro 标签。
-    // 已用 dataviz 校验脚本检查：对比度浅色 / 深色都 >= 3:1。
+    // 数据色：Claude 珊瑚橙、Codex 蓝、Gemini 紫，用于图表与来源标识。
     static let data = Color.dynamic(light: 0xC8643F, dark: 0xDD7A58)
-    /// Codex 的标识色（和 Claude 的珊瑚橙区分：橙 / 蓝明度也不同，色弱也分得开）
-    /// 全局吞吐用独立青色，不借用某个提供方的标识色。
-    static let throughput = Color.dynamic(light: 0x147D92, dark: 0x68C7D4)
+    /// 吞吐速度仪表与曲线用低饱和钢青灰，克制且具仪表感，不抢告警色。
+    static let throughput = Color.dynamic(light: 0x3E6385, dark: 0x7BAED6)
     static let codex = Color.dynamic(light: 0x3D6FD9, dark: 0x7FA6F5)
-    /// Gemini 的标识色（Google/Gemini 蓝紫色系，和珊瑚橙、Codex 蓝区分）
     static let gemini = Color.dynamic(light: 0x6E45E2, dark: 0x9D7BFA)
     static let dataStrong = Color.dynamic(light: 0x9A4426, dark: 0xF4A588)  // 选中 / 悬停的那根柱子
 
-    // 状态色。警告用琥珀而不是橙，和数据色区分；状态永远配文字。
-    static let warning = Color.dynamic(light: 0xA87400, dark: 0xE5B83A)
-    static let critical = Color.dynamic(light: 0xC9372C, dark: 0xFF6F61)
-    static let live = Color.dynamic(light: 0x1E7E45, dark: 0x4FCB85)
+    // 状态色：只在需要提醒时点亮（活跃绿点 / 偏高琥珀 / 接近上限绯红）。
+    static let warning = Color.dynamic(light: 0xB86B00, dark: 0xF0B429)
+    static let critical = Color.dynamic(light: 0xD6362B, dark: 0xFF6359)
+    static let live = Color.dynamic(light: 0x249956, dark: 0x4AD183)
 
-    // 时间色：重置时间是用户最关心的信息之一，单独一个蓝色，不借用状态色（会被误读成警告）。
-    // 对比度：浅色在面板底上 ≈5.3:1，深色 ≈6.8:1。
-    static let time = Color.dynamic(light: 0x1F64D6, dark: 0x6AA6FF)
+    // 重置倒计时核心时长用高饱和纯粹苹果蓝（仅高亮「27分钟」等时长部分，前缀与时刻保持次要灰）
+    static let time = Color.dynamic(light: 0x0066F5, dark: 0x3B9EFF)
     // 开关打开的颜色：和选中胶囊同一墨色系（深色模式用中灰，白色滑块才看得清）
-    static let toggle = Color.dynamic(light: 0x1F1F1E, dark: 0x8A8A86)
+    static let toggle = Color.dynamic(light: 0x1F1F22, dark: 0x8A8A8E)
 
     // 字体
     static let hero = Font.system(size: 24, weight: .regular).monospacedDigit()   // 别用 light：细笔画看着发灰
@@ -93,9 +90,28 @@ enum Level {
         }
     }
 
+    /// 徽章与状态点用色
     var color: Color {
         switch self {
         case .normal: return Theme.live
+        case .warning: return Theme.warning
+        case .critical: return Theme.critical
+        }
+    }
+
+    /// 进度条用色：健康状态用克制石墨墨色，偏高/接近上限才升级为琥珀/绯红
+    var barColor: Color {
+        switch self {
+        case .normal: return Theme.barNormal
+        case .warning: return Theme.warning
+        case .critical: return Theme.critical
+        }
+    }
+
+    /// 主百分比数字用色：健康状态用沉稳深墨色，仅在预警/超限时高亮状态色
+    var valueColor: Color {
+        switch self {
+        case .normal: return Theme.text
         case .warning: return Theme.warning
         case .critical: return Theme.critical
         }

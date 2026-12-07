@@ -144,6 +144,19 @@ enum Fmt {
         return L("还有 " + duration(s), duration(s) + " left", ja: "残り " + duration(s), ko: duration(s) + " 남음")
     }
 
+    /// 把倒计时拆成「前缀 / 高亮时长 / 后缀」，便于界面只强调关键时长（如「27分钟」）。
+    static func countdownParts(to d: Date, now: Date) -> (prefix: String, duration: String, suffix: String)? {
+        let s = d.timeIntervalSince(now)
+        guard s > 0 else { return nil }
+        let dur = duration(s)
+        switch Lang.current {
+        case .en: return ("", dur, " left")
+        case .ja: return ("残り ", dur, "")
+        case .ko: return ("", dur, " 남음")
+        case .zh, .zhHant: return (L("还有 ", "", ja: "", ko: ""), dur, "")
+        }
+    }
+
     static func duration(_ seconds: TimeInterval) -> String {
         let total = Int(seconds.rounded())
         let days = total / 86400
