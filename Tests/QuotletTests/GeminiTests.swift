@@ -317,8 +317,12 @@ final class GeminiTests: XCTestCase {
         if let cost {
             XCTAssertEqual(cost, 0.39375, accuracy: 0.0001)
         }
-        // 内部预览代号不估算价格
-        XCTAssertNil(Pricing.cost(model: "gemini-4-neon-high", tokens: tokens))
+        // Gemini 4 Neon / Carbon / Hydrogen 已公开官方 API 定价
+        XCTAssertEqual(Pricing.cost(model: "gemini-4-neon-high", tokens: tokens) ?? 0, 18.15, accuracy: 0.0001)
+        XCTAssertEqual(Pricing.cost(model: "gemini-4-carbon-high", tokens: tokens) ?? 0, 24.20, accuracy: 0.0001)
+        XCTAssertEqual(Pricing.cost(model: "gemini-4-hydrogen", tokens: tokens) ?? 0, 9.075, accuracy: 0.0001)
+        // 未公开定价的未知代号不估算价格
+        XCTAssertNil(Pricing.cost(model: "gemini-unknown-preview", tokens: tokens))
     }
 
     func testScansBothAntigravityIDEAndCLIDirectoriesAndWALMetadata() throws {
@@ -430,5 +434,87 @@ final class GeminiTests: XCTestCase {
         """
         try done.write(to: file, atomically: true, encoding: .utf8)
         XCTAssertEqual(GeminiLogs.parse(url: file, id: "conv-live", isCLI: true).activity?.phase, .idle)
+    }
+
+    func testParsesAgyUsageJSONAndFiltersEpochResetTime() throws {
+        let now = Date(timeIntervalSince1970: 1_796_622_000) // 2026-12-07T05:40:00Z
+        let json = """
+        {
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "name": "Weekly Limit Remaining",
+                      "window": "weekly",
+                      "remaining_fraction": 0.9508,
+                      "reset_time": "2026-12-13T11:52:36Z"
+                    },
+                    {
+                      "id": "gemini-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "remaining_fraction": 0.8504,
+                      "reset_time": "2026-12-07T10:03:51Z"
+                    }
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {
+                      "id": "3p-weekly",
+                      "name": "Weekly Limit Remaining",
+                      "window": "weekly",
+                      "remaining_fraction": 0.5,
+                      "reset_time": "2026-12-11T04:11:34Z"
+                    },
+                    {
+                      "id": "3p-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "remaining_fraction": 1,
+                      "reset_time": "1970-01-01T00:00:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let buckets = GeminiAPI.parseCLIQuotaBuckets(from: Data(json.utf8))
+        XCTAssertEqual(buckets.count, 4)
+
+        let limits = GeminiLimits(plan: "Pro", buckets: buckets, observedAt: now).limitItems(now: now)
+        XCTAssertEqual(limits.map(\.id), ["gemini-gemini-5h", "gemini-gemini-weekly", "gemini-3p-5h", "gemini-3p-weekly"])
+        XCTAssertEqual(limits[0].kind, "session")
+        XCTAssertEqual(limits[0].percent, 15.0, accuracy: 0.1)
+        XCTAssertNotNil(limits[0].resetsAt)
+        XCTAssertEqual(limits[1].kind, "weekly_all")
+        XCTAssertEqual(limits[1].percent, 4.9, accuracy: 0.1)
+        XCTAssertEqual(limits[2].scope, "Claude / GPT")
+        XCTAssertEqual(limits[2].percent, 0)
+        XCTAssertNil(limits[2].resetsAt) // 1970-01-01T00:00:00Z must not be treated as a real reset time
+        XCTAssertEqual(limits[3].scope, "Claude / GPT")
+        XCTAssertEqual(limits[3].percent, 50.0, accuracy: 0.1)
+
+        // 无活跃桌面端 hub 时，更新的 CLI 实时额度应优先于过期的缓存账号
+        let account = GeminiAccount(key: "acct-1", name: "tluolovebruce")
+        let staleCached = GeminiLimits(plan: "Pro", buckets: [], observedAt: now.addingTimeInterval(-172_800), account: account)
+        let freshCLI = GeminiLimits(plan: "Pro", buckets: buckets, observedAt: now, account: nil)
+        let readNoHub = GeminiQuotaRead(accounts: [staleCached], activeKey: nil, cliLimits: freshCLI)
+        XCTAssertEqual(readNoHub.primary?.observedAt, now)
+        XCTAssertEqual(readNoHub.primary?.buckets.count, 4)
+
+        // 有活跃桌面端 hub 时，仍按 activeKey 匹配对应账号
+        let readWithHub = GeminiQuotaRead(accounts: [staleCached], activeKey: account.key, cliLimits: freshCLI)
+        XCTAssertEqual(readWithHub.primary?.account, account)
     }
 }

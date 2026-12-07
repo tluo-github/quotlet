@@ -309,6 +309,23 @@ final class Store: ObservableObject {
     func geminiAccountQuotas(now: Date) -> [GeminiAccountQuota] {
         let quota = local?.geminiQuota ?? GeminiQuotaRead()
         let localAccounts = quota.accounts.filter { $0.account != nil }
+        // 桌面端 hub 未运行但 `agy usage --json` 拿到更新的实时额度时：
+        // - 单账号/无缓存场景直接返回空，让主面板按当前实时额度展示（不继续停留在多日前的桌面端旧缓存）
+        // - 多账号场景把 CLI 实时额度置顶为当前登录项
+        if quota.activeKey == nil, let cli = quota.cliLimits {
+            let latestAccountAt = localAccounts.first?.observedAt ?? .distantPast
+            if cli.observedAt >= latestAccountAt {
+                if localAccounts.count <= 1 { return [] }
+                let cliRow = GeminiAccountQuota(id: "agy-cli", name: "Antigravity CLI", plan: cli.planTitle,
+                                                observedAt: cli.observedAt, limits: cli.limitItems(now: now), isCurrent: true)
+                let cachedRows = localAccounts.compactMap { cached -> GeminiAccountQuota? in
+                    guard let name = cached.account?.name, let key = cached.account?.key else { return nil }
+                    return GeminiAccountQuota(id: key, name: name, plan: cached.planTitle, observedAt: cached.observedAt,
+                                              limits: cached.limitItems(now: now, preserveObserved: true), isCurrent: false)
+                }
+                return [cliRow] + cachedRows
+            }
+        }
         var keys = Set(localAccounts.compactMap { $0.account?.key })
         if let activeKey = quota.activeKey { keys.insert(activeKey) }
         if keys.isEmpty, local?.geminiLimits == nil { keys = SharedCloud.shared.geminiAccountKeys }

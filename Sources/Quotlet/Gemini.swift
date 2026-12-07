@@ -36,10 +36,20 @@ struct GeminiAccount: Equatable {
 struct GeminiQuotaRead {
     var accounts: [GeminiLimits] = []
     var activeKey: String? = nil
+    /// 当本地 language_server hub 未运行时，通过 `agy usage --json` 获取的实时 CLI 额度。
+    var cliLimits: GeminiLimits? = nil
 
     var primary: GeminiLimits? {
-        guard let activeKey else { return accounts.first }
-        return accounts.first { $0.account?.key == activeKey }
+        if let activeKey {
+            return accounts.first { $0.account?.key == activeKey }
+        }
+        if let cliLimits {
+            if let latest = accounts.first, latest.observedAt > cliLimits.observedAt {
+                return latest
+            }
+            return cliLimits
+        }
+        return accounts.first
     }
 }
 
@@ -236,8 +246,10 @@ enum GeminiCache {
             .sorted { $0.observedAt > $1.observedAt }
     }
 
-    static func save(_ accounts: [GeminiLimits]) {
-        let data = try? JSONSerialization.data(withJSONObject: ["accounts": accounts.map(encode)])
+    static func save(_ accounts: [GeminiLimits], cliLimits: GeminiLimits? = nil) {
+        var payload: [String: Any] = ["accounts": accounts.map(encode)]
+        if let cliLimits { payload["cli"] = encode(cliLimits) }
+        let data = try? JSONSerialization.data(withJSONObject: payload)
         if let data { try? data.write(to: url, options: .atomic) }
     }
 
@@ -275,6 +287,13 @@ enum GeminiCache {
         return decodeAccounts(dict)
     }
 
+    static func loadCLI() -> GeminiLimits? {
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cliDict = dict["cli"] as? [String: Any] else { return nil }
+        return decode(cliDict)
+    }
+
     static func decodeAccounts(_ dict: [String: Any]) -> [GeminiLimits] {
         let accounts = (dict["accounts"] as? [[String: Any]] ?? [dict]).compactMap(decode)
         return accounts.sorted { $0.observedAt > $1.observedAt }
@@ -290,7 +309,7 @@ enum GeminiCache {
                   let fraction = (r["remainingFraction"] as? NSNumber)?.doubleValue else { continue }
             let groupName = (r["groupName"] as? String) ?? GeminiLimits.inferredGroupName(bucketId: id)
             let groupDesc = r["groupDescription"] as? String
-            let reset = (r["resetTime"] as? String).flatMap { Fmt.parseISO($0) }
+            let reset = GeminiAPI.validResetTime((r["resetTime"] as? String).flatMap { Fmt.parseISO($0) })
             buckets.append(.init(id: id, groupName: groupName, groupDescription: groupDesc,
                                  displayName: name, window: window,
                                  remainingFraction: fraction, resetTime: reset))
@@ -333,8 +352,15 @@ enum GeminiAPI {
 
     private static let lock = NSLock()
     private static var lastFetchAt = Date.distantPast
+    private static var lastCLIFetchAt = Date.distantPast
     private static var lastRead: GeminiQuotaRead?
     private static let minFetchInterval: TimeInterval = 15
+    private static let minCLIFetchInterval: TimeInterval = 60
+
+    static func validResetTime(_ date: Date?) -> Date? {
+        guard let date, date.timeIntervalSince1970 > 0 else { return nil }
+        return date
+    }
 
     static func activeHub(in home: URL = GeminiLogs.home) -> HubInfo? {
         let files = GeminiLogs.appDataDirNames.flatMap { name in
@@ -399,7 +425,7 @@ enum GeminiAPI {
                 let name = b["displayName"] as? String ?? bId
                 let win = b["window"] as? String ?? "weekly"
                 let fraction = (b["remainingFraction"] as? NSNumber)?.doubleValue ?? 1.0
-                let reset = Fmt.parseISO(b["resetTime"] as? String)
+                let reset = validResetTime(Fmt.parseISO(b["resetTime"] as? String))
                 buckets.append(.init(id: bId, groupName: groupName, groupDescription: groupDesc,
                                      displayName: name, window: win,
                                      remainingFraction: fraction, resetTime: reset))
@@ -408,7 +434,83 @@ enum GeminiAPI {
         return buckets
     }
 
-    /// 向本地 language_server 查询配额快照和套餐信息（节流，避免高频日志写入时反复请求）。
+    /// 解析 `agy usage --json` 的输出为 bucket 列表（当桌面端 language_server 未运行时的官方 CLI 回退通道）。
+    static func parseCLIQuotaBuckets(from data: Data) -> [GeminiLimits.Bucket] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return parseCLIQuotaBuckets(from: root)
+    }
+
+    static func parseCLIQuotaBuckets(from root: [String: Any]) -> [GeminiLimits.Bucket] {
+        let dataObj = (root["command"] as? [String: Any])?["data"] as? [String: Any]
+            ?? root["data"] as? [String: Any]
+            ?? root
+        guard let groups = dataObj["groups"] as? [[String: Any]] else { return [] }
+        var buckets: [GeminiLimits.Bucket] = []
+        for g in groups {
+            let groupName = (g["name"] as? String) ?? (g["displayName"] as? String) ?? ""
+            let groupDesc = (g["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            guard let bList = g["buckets"] as? [[String: Any]] else { continue }
+            for b in bList {
+                guard let bId = (b["id"] as? String) ?? (b["bucketId"] as? String) else { continue }
+                let name = (b["name"] as? String) ?? (b["displayName"] as? String) ?? bId
+                let win = b["window"] as? String ?? "weekly"
+                let fraction = ((b["remaining_fraction"] ?? b["remainingFraction"]) as? NSNumber)?.doubleValue ?? 1.0
+                let resetRaw = (b["reset_time"] as? String) ?? (b["resetTime"] as? String)
+                let reset = validResetTime(Fmt.parseISO(resetRaw))
+                buckets.append(.init(id: bId, groupName: groupName, groupDescription: groupDesc,
+                                     displayName: name, window: win,
+                                     remainingFraction: fraction, resetTime: reset))
+            }
+        }
+        return buckets
+    }
+
+    private static func fetchCLIQuotaBuckets(timeout: TimeInterval = 12) async -> [GeminiLimits.Bucket] {
+        guard let executable = CLICapabilityProber.findExecutable(named: "agy") else { return [] }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: executable)
+                proc.arguments = ["usage", "--json"]
+                proc.standardInput = FileHandle.nullDevice
+                let outPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                } catch {
+                    continuation.resume(returning: [])
+                    return
+                }
+
+                // 后台先读 stdout，避免输出撑满管道造成死锁
+                var outData = Data()
+                let readGroup = DispatchGroup()
+                readGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    readGroup.leave()
+                }
+
+                let sem = DispatchSemaphore(value: 0)
+                proc.terminationHandler = { _ in sem.signal() }
+                if sem.wait(timeout: .now() + timeout) == .timedOut {
+                    proc.terminate()
+                    _ = sem.wait(timeout: .now() + 0.5)
+                    continuation.resume(returning: [])
+                    return
+                }
+                _ = readGroup.wait(timeout: .now() + 1)
+                guard proc.terminationStatus == 0, !outData.isEmpty else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                continuation.resume(returning: parseCLIQuotaBuckets(from: outData))
+            }
+        }
+    }
+
+    /// 向本地 language_server 查询配额快照和套餐信息；桌面端未运行时回退调用 `agy usage --json`。
     static func fetchQuota(force: Bool = false) async -> GeminiQuotaRead {
         if !force, let recent = lock.withLock({
             Date().timeIntervalSince(lastFetchAt) < minFetchInterval ? lastRead : nil
@@ -416,34 +518,61 @@ enum GeminiAPI {
             return recent
         }
         let startedAt = Date()
-        guard let hub = activeHub() else { return finishRead(startedAt: startedAt) }
+        if let hub = activeHub() {
+            // 避免在账号切换期间把旧登录的额度归到新账号。
+            let before = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
+            async let quotaRoot = callRPC(hub: hub, method: "RetrieveUserQuotaSummary")
+            async let tierRoot = callRPC(hub: hub, method: "GetLoadCodeAssist")
+            let (quota, tier) = await (quotaRoot, tierRoot)
+            let after = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
+            if before == after {
+                let buckets = quota.map(parseQuotaBuckets) ?? []
+                if !buckets.isEmpty {
+                    let plan = tier.flatMap(GeminiLimits.parsePlan)
+                    return finishRead(startedAt: startedAt, account: after, buckets: buckets, plan: plan)
+                }
+            }
+        }
 
-        // 避免在账号切换期间把旧登录的额度归到新账号。
-        let before = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
-        async let quotaRoot = callRPC(hub: hub, method: "RetrieveUserQuotaSummary")
-        async let tierRoot = callRPC(hub: hub, method: "GetLoadCodeAssist")
-        let (quota, tier) = await (quotaRoot, tierRoot)
-        let after = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
-        guard before == after else { return finishRead(startedAt: startedAt) }
-
-        let buckets = quota.map(parseQuotaBuckets) ?? []
-        let plan = tier.flatMap(GeminiLimits.parsePlan)
-        return finishRead(startedAt: startedAt, account: after, buckets: buckets, plan: plan)
+        // agy CLI 不写 daemon/hub_*.json，桌面端关闭或 hub 不可用时走 `agy usage --json`（60 秒节流，手动刷新可强制）。
+        let shouldQueryCLI = force || lock.withLock {
+            Date().timeIntervalSince(lastCLIFetchAt) >= minCLIFetchInterval || lastRead?.cliLimits == nil
+        }
+        if shouldQueryCLI {
+            lock.withLock { lastCLIFetchAt = Date() }
+            let cliBuckets = await fetchCLIQuotaBuckets()
+            if !cliBuckets.isEmpty {
+                return finishRead(startedAt: startedAt, cliBuckets: cliBuckets)
+            }
+        }
+        return finishRead(startedAt: startedAt)
     }
 
     private static func finishRead(startedAt: Date, account: GeminiAccount? = nil,
-                                   buckets: [GeminiLimits.Bucket] = [], plan: String? = nil) -> GeminiQuotaRead {
+                                   buckets: [GeminiLimits.Bucket] = [], plan: String? = nil,
+                                   cliBuckets: [GeminiLimits.Bucket] = []) -> GeminiQuotaRead {
         lock.withLock {
             if startedAt < lastFetchAt, let lastRead { return lastRead }
             var accounts = lastRead?.accounts ?? GeminiCache.load()
+            var cliLimits = lastRead?.cliLimits ?? GeminiCache.loadCLI()
+            var dirty = false
             if !buckets.isEmpty {
                 let previousPlan = accounts.first { $0.account?.key == account?.key }?.plan
                 let limits = GeminiLimits(plan: plan ?? previousPlan, buckets: buckets,
                                           observedAt: Date(), account: account)
                 accounts = GeminiCache.replacing(limits, in: accounts)
-                GeminiCache.save(accounts)
+                dirty = true
             }
-            let read = GeminiQuotaRead(accounts: accounts, activeKey: account?.key)
+            if !cliBuckets.isEmpty {
+                let fallbackPlan = accounts.first?.plan ?? cliLimits?.plan
+                cliLimits = GeminiLimits(plan: fallbackPlan, buckets: cliBuckets,
+                                         observedAt: Date(), account: nil)
+                dirty = true
+            }
+            if dirty {
+                GeminiCache.save(accounts, cliLimits: cliLimits)
+            }
+            let read = GeminiQuotaRead(accounts: accounts, activeKey: account?.key, cliLimits: cliLimits)
             lastRead = read
             lastFetchAt = startedAt
             return read

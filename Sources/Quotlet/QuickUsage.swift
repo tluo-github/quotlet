@@ -160,8 +160,16 @@ struct StatsTab: View {
             ChipPicker(options: [(1, L("今天", "Today", ja: "今日", ko: "오늘")), (7, L("7 天", "7 days", ja: "7 日", ko: "7일")), (30, L("30 天", "30 days", ja: "30 日", ko: "30일"))], selection: $days)
 
             if let l = store.local {
-                if days == 1 { TodayBlock(local: l, now: now) }
-                else { content(l) }
+                if days == 1 {
+                    TodayBlock(local: l, now: now)
+                    let todayVendors = l.vendors(since: Fmt.calendar.startOfDay(for: now))
+                    if !todayVendors.isEmpty {
+                        Hairline()
+                        vendorSection(todayVendors)
+                    }
+                } else {
+                    content(l)
+                }
             } else {
                 LoadingState(text: L("正在读取本机会话日志…", "Reading local session logs…", ja: "ローカルのセッションログを読み込み中…", ko: "로컬 세션 로그를 읽는 중…"))
             }
@@ -175,6 +183,7 @@ struct StatsTab: View {
         let since = cal.date(byAdding: .day, value: -(days - 1), to: cal.startOfDay(for: now))!
         let sessions = l.sessions(since: since)
         let daily = l.daily(days: days, now: now)
+        let vendors = l.vendors(since: since)
         let models = l.models(since: since).filter { $0.tokens.total > 0 }
         let allProjects = l.projects(since: since, resolve: projectRules.resolve).filter { $0.tokens > 0 }
         let projects = Array(allProjects.prefix(5))
@@ -195,6 +204,10 @@ struct StatsTab: View {
         }
 
         DailyChart(daily: daily, now: now)
+
+        if !vendors.isEmpty {
+            vendorSection(vendors)
+        }
 
         if !projects.isEmpty {
             SectionBlock(title: L("按项目", "By project", ja: "プロジェクト別", ko: "프로젝트별")) {
@@ -273,8 +286,7 @@ struct StatsTab: View {
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.group))
-                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline, lineWidth: 1))
+                                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.hover))
                             }
                         }
                     }
@@ -300,6 +312,53 @@ struct StatsTab: View {
 
         Text(L("来自本机日志，同一条回复只算一次。", "From local logs; each reply is counted once.", ja: "ローカルログから集計。同じ返信は 1 回だけ数えます。", ko: "로컬 로그 기준이며 같은 응답은 한 번만 셉니다."))
             .font(Theme.caption)
+    }
+
+    @ViewBuilder
+    private func vendorSection(_ vendors: [VendorUsage]) -> some View {
+        let total = max(1, vendors.reduce(0) { $0 + $1.tokens.total })
+        SectionBlock(title: L("按 AI 厂商", "By AI vendor", ja: "AI ベンダー別", ko: "AI 벤더별")) {
+            VStack(alignment: .leading, spacing: 11) {
+                ForEach(vendors) { v in
+                    let frac = Double(v.tokens.total) / Double(total)
+                    let pct = Int((frac * 100).rounded())
+                    let color: Color = v.vendor == .openai ? Theme.codex : v.vendor == .google ? Theme.gemini : Theme.data
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Circle().fill(color).frame(width: 6.5, height: 6.5)
+                            Text(v.vendor.title)
+                                .font(Theme.bodyMedium)
+                                .foregroundStyle(Theme.text)
+                            Spacer(minLength: 4)
+                            Text(Fmt.tokens(v.tokens.total))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Theme.text)
+                            Text("\(pct)%")
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Theme.text2)
+                                .frame(width: 30, alignment: .trailing)
+                        }
+                        UsageBar(fraction: frac, marker: nil, color: color, height: 3.5)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(L("入 \(Fmt.tokens(v.tokens.input)) · 出 \(Fmt.tokens(v.tokens.output)) · 缓 \(Fmt.tokens(v.cacheTotal))",
+                                   "In \(Fmt.tokens(v.tokens.input)) · Out \(Fmt.tokens(v.tokens.output)) · Cache \(Fmt.tokens(v.cacheTotal))",
+                                   ja: "入 \(Fmt.tokens(v.tokens.input)) · 出 \(Fmt.tokens(v.tokens.output)) · 緩 \(Fmt.tokens(v.cacheTotal))",
+                                   ko: "입 \(Fmt.tokens(v.tokens.input)) · 출 \(Fmt.tokens(v.tokens.output)) · 캐시 \(Fmt.tokens(v.cacheTotal))"))
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 4)
+                            Text(v.costText)
+                                .font(.system(size: 10.5, weight: v.cost > 0 ? .medium : .regular).monospacedDigit())
+                                .foregroundStyle(v.cost > 0 ? Theme.text : Theme.text2)
+                                .fixedSize()
+                        }
+                    }
+                    .help(v.costHelp)
+                }
+            }
+        }
     }
 
     private static func sourceSegments(_ bySource: [Source: Int], scale: Int) -> [(color: Color, fraction: Double)] {

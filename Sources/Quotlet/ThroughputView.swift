@@ -48,20 +48,21 @@ struct ThroughputView: View {
             Button {
                 withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(L("生成速度", "Speed", ja: "生成速度", ko: "생성 속도"))
-                        .font(Theme.bodyMedium)
+                        .font(.system(size: 11.5, weight: current > 0 || showChart ? .medium : .regular))
+                        .foregroundStyle(current > 0 || showChart ? Theme.text : Theme.text2)
                     Spacer(minLength: 4)
                     Text(total)
-                        .font(Theme.number)
-                        .foregroundStyle(current > 0 ? Theme.text : Theme.text2)
+                        .font(.system(size: 11.5, weight: current > 0 ? .semibold : .regular).monospacedDigit())
+                        .foregroundStyle(current > 0 ? Theme.throughput : Theme.text2)
                     Image(systemName: showChart ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 6)
-                .padding(.vertical, 5)
+                .padding(.vertical, 1.5)
                 .background(RoundedRectangle(cornerRadius: 6).fill(hoveringHeader ? Theme.hover : .clear))
                 .contentShape(Rectangle())
             }

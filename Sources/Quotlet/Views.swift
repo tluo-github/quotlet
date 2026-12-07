@@ -36,18 +36,14 @@ struct ContentView: View {
                 SettingsView { showSettings = false }
                     .id(store.language)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    header
-                }
-                    .padding(.horizontal, 14)
+                header
+                    .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 6)
 
-                Hairline()
-                ChipPicker(options: Tab.allCases.map { ($0, $0.title) }, selection: $tab)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                TabBar(options: Tab.allCases.map { ($0, $0.title) }, selection: $tab)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.bottom, 6)
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -63,8 +59,9 @@ struct ContentView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 14)
                     }
                     .scrollIndicators(.hidden)
                     .compatScrollBounceBasedOnSize()
@@ -78,7 +75,7 @@ struct ContentView: View {
             }
         }
         .frame(width: 360, height: Self.panelHeight)
-        .background(Theme.surface)
+        .background(PanelBackdrop().ignoresSafeArea())
         .onAppear { store.refreshIfStale() }
     }
 
@@ -87,31 +84,7 @@ struct ContentView: View {
             Text("Quotlet").font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 4)
-            Menu {
-                Picker(L("状态栏来源", "Menu bar source", ja: "メニューバーのソース", ko: "메뉴 막대 소스"), selection: $store.menuBarSource) {
-                    Text("Claude").tag(Source.claude)
-                    Text("Codex").tag(Source.codex)
-                    Text("Gemini").tag(Source.gemini)
-                }
-                .pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 4) {
-                    Text(store.menuBarSource == .claude ? "Claude" : store.menuBarSource.title)
-                        .font(.system(size: 10.5, weight: .medium))
-                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .semibold))
-                }
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 8).padding(.vertical, 3.5)
-                .background(Capsule().fill(Theme.hover))
-                .contentShape(Capsule())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(L("选择顶部菜单栏显示的额度来源",
-                    "Choose the quota source shown in the menu bar",
-                    ja: "メニューバーに表示する使用枠ソースを選択",
-                    ko: "메뉴 막대에 표시할 한도 소스 선택"))
+            MenuBarSourceButton(selection: $store.menuBarSource)
             AccountButton(cloud: cloud)
         }
     }
@@ -160,6 +133,142 @@ struct FooterButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+    }
+}
+
+/// macOS 原生毛玻璃面板底：底层用 `.hudWindow` 模糊，叠加一层轻提亮罩层，
+/// 避免浅色模式下压在深色窗口前泛成灰暗的水泥灰，同时保留通透层次。
+private struct PanelBackdrop: View {
+    var body: some View {
+        ZStack {
+            VisualEffectBackdrop(material: .hudWindow)
+            Theme.panelTint
+        }
+    }
+}
+
+private struct VisualEffectBackdrop: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+    }
+}
+
+/// 顶栏的状态栏来源切换：用 Button + popover，避免 macOS SwiftUI Menu(.borderlessButton) 把箭头翻到左侧并吞掉胶囊背景。
+private struct MenuBarSourceButton: View {
+    @Binding var selection: Source
+    @State private var hovering = false
+    @State private var showPicker = false
+
+    private let sources: [Source] = [.claude, .codex, .gemini]
+
+    private func label(for source: Source) -> String {
+        source == .claude ? "Claude" : source.title
+    }
+
+    var body: some View {
+        Button { showPicker.toggle() } label: {
+            HStack(spacing: 4) {
+                Text(label(for: selection))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(Theme.text2)
+            }
+            .padding(.horizontal, 7.5).padding(.vertical, 3.5)
+            .background(Capsule().fill(hovering || showPicker ? Theme.hover : .clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .fixedSize()
+        .help(L("选择顶部菜单栏显示的额度来源",
+                "Choose the quota source shown in the menu bar",
+                ja: "メニューバーに表示する使用枠ソースを選択",
+                ko: "메뉴 막대에 표시할 한도 소스 선택"))
+        .popover(isPresented: $showPicker, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("状态栏来源", "Menu bar source", ja: "メニューバーのソース", ko: "메뉴 막대 소스"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+                ForEach(sources, id: \.self) { src in
+                    Button {
+                        selection = src
+                        showPicker = false
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .opacity(selection == src ? 1 : 0)
+                                .frame(width: 12)
+                            Text(label(for: src))
+                                .font(.system(size: 12, weight: selection == src ? .medium : .regular))
+                                .foregroundStyle(Theme.text)
+                            Spacer(minLength: 12)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(selection == src ? Theme.hover : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+            .frame(minWidth: 132)
+        }
+    }
+}
+
+/// 主面板顶部的轻量分段标签栏（贴近 macOS 原生分段控件，替代纯黑大胶囊）
+private struct TabBar<T: Hashable>: View {
+    let options: [(T, String)]
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { value, title in
+                let on = selection == value
+                Button { selection = value } label: {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: on ? .semibold : .regular))
+                        .foregroundStyle(on ? Theme.text : Theme.text2)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(on ? Theme.segmentActive : .clear)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .strokeBorder(
+                                            LinearGradient(colors: [Theme.glassRimTop, Theme.glassRimBottom],
+                                                           startPoint: .top, endPoint: .bottom),
+                                            lineWidth: on ? 0.6 : 0
+                                        )
+                                )
+                                .shadow(color: on ? Theme.glassShadow : .clear, radius: 2, y: 0.5)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.segmentTrack))
     }
 }
 
@@ -308,57 +417,60 @@ struct UsageTab: View {
                 AdviceCard(advice: advice)
             }
 
-            if let u = claudeUsage, let shared = store.sharedClaude {
-                ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
-                              source: .claude, limits: u.limits, now: now, sharedFrom: shared)
-            } else if !store.hasClaudeQuotaSource {
-                HStack(spacing: 8) {
-                    Image(systemName: "doc.text.magnifyingglass").foregroundStyle(Theme.text2)
-                    Text(L("本地统计模式", "Local stats mode", ja: "ローカル集計モード", ko: "로컬 통계 모드")).font(Theme.bodyMedium)
-                    Spacer()
-                    ChipButton(title: L("设置", "Settings", ja: "設定", ko: "설정"), action: openSettings)
+            VStack(alignment: .leading, spacing: 11) {
+                if let u = claudeUsage, let shared = store.sharedClaude {
+                    ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
+                                  source: .claude, limits: u.limits, now: now, sharedFrom: shared)
+                } else if !store.hasClaudeQuotaSource {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text.magnifyingglass").foregroundStyle(Theme.text2)
+                        Text(L("本地统计模式", "Local stats mode", ja: "ローカル集計モード", ko: "로컬 통계 모드")).font(Theme.bodyMedium)
+                        Spacer()
+                        ChipButton(title: L("设置", "Settings", ja: "設定", ko: "설정"), action: openSettings)
+                    }
+                    .help(L("只读本机日志，不读取 Claude 登录凭证。可在设置中开启免钥匙串 Claude 额度读取。", "Reads local logs without accessing your Claude login. Enable Keychain-free Claude quota in Settings.", ja: "Claude のログイン情報を読まずにローカルログを集計します。キーチェーン不要の Claude 使用枠は設定で有効にできます。", ko: "Claude 로그인 정보에 접근하지 않고 로컬 로그만 읽습니다. 키체인 없는 Claude 한도 조회는 설정에서 켤 수 있습니다."))
+                } else if let u = claudeUsage {
+                    ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
+                                  source: .claude, limits: u.limits, now: now)
+                } else if store.isLoading {
+                    LoadingState(text: L("正在获取用量…", "Loading usage…", ja: "使用量を取得中…", ko: "사용량을 불러오는 중…"))
+                } else if store.claudeStatusLineEnabled {
+                    Text(L("免钥匙串额度已开启。在 Claude Code 中发一条消息后即自动更新 5 小时和每周额度。",
+                           "Keychain-free quota is on. Send a message in Claude Code to populate 5-hour and weekly limits.",
+                           ja: "キーチェーン不要の使用枠取得がオンです。Claude Code でメッセージを 1 件送ると 5 時間・週間の使用枠が自動更新されます。",
+                           ko: "키체인 없는 한도 조회가 켜져 있습니다. Claude Code에서 메시지를 하나 보내면 5시간 및 주간 한도가 자동으로 업데이트됩니다."))
+                        .font(Theme.caption).foregroundStyle(Theme.text2)
                 }
-                .help(L("只读本机日志，不读取 Claude 登录凭证。可在设置中开启免钥匙串 Claude 额度读取。", "Reads local logs without accessing your Claude login. Enable Keychain-free Claude quota in Settings.", ja: "Claude のログイン情報を読まずにローカルログを集計します。キーチェーン不要の Claude 使用枠は設定で有効にできます。", ko: "Claude 로그인 정보에 접근하지 않고 로컬 로그만 읽습니다. 키체인 없는 Claude 한도 조회는 설정에서 켤 수 있습니다."))
-            } else if let u = claudeUsage {
-                ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
-                              source: .claude, limits: u.limits, now: now)
-            } else if store.isLoading {
-                LoadingState(text: L("正在获取用量…", "Loading usage…", ja: "使用量を取得中…", ko: "사용량을 불러오는 중…"))
-            } else if store.claudeStatusLineEnabled {
-                Text(L("免钥匙串额度已开启。在 Claude Code 中发一条消息后即自动更新 5 小时和每周额度。",
-                       "Keychain-free quota is on. Send a message in Claude Code to populate 5-hour and weekly limits.",
-                       ja: "キーチェーン不要の使用枠取得がオンです。Claude Code でメッセージを 1 件送ると 5 時間・週間の使用枠が自動更新されます。",
-                       ko: "키체인 없는 한도 조회가 켜져 있습니다. Claude Code에서 메시지를 하나 보내면 5시간 및 주간 한도가 자동으로 업데이트됩니다."))
-                    .font(Theme.caption).foregroundStyle(Theme.text2)
-            }
 
-            if !codex.isEmpty {
-                if !claude.isEmpty { Hairline() }
-                ProviderGroup(name: "Codex", plan: store.codexPlan, source: .codex, limits: codex, now: now, sharedFrom: store.sharedCodex)
-            } else if store.menuBarSource == .codex {
-                Text(L("还没有 Codex 额度记录。使用一次 Codex 后会自动更新。",
-                       "No Codex quota recorded yet. It updates after you use Codex.",
-                       ja: "Codex の使用枠は未記録です。使用すると自動更新されます。",
-                       ko: "아직 Codex 한도 기록이 없습니다. Codex를 사용하면 자동으로 업데이트됩니다."))
-                    .font(Theme.caption).foregroundStyle(Theme.text2)
-            }
+                if !codex.isEmpty {
+                    if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    ProviderGroup(name: "Codex", plan: store.codexPlan, source: .codex, limits: codex, now: now, sharedFrom: store.sharedCodex)
+                } else if store.menuBarSource == .codex {
+                    if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    Text(L("还没有 Codex 额度记录。使用一次 Codex 后会自动更新。",
+                           "No Codex quota recorded yet. It updates after you use Codex.",
+                           ja: "Codex の使用枠は未記録です。使用すると自動更新されます。",
+                           ko: "아직 Codex 한도 기록이 없습니다. Codex를 사용하면 자동으로 업데이트됩니다."))
+                        .font(Theme.caption).foregroundStyle(Theme.text2)
+                }
 
-            if !gemini.isEmpty || !geminiAccounts.isEmpty {
-                if !claude.isEmpty || !codex.isEmpty { Hairline() }
-                ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now,
-                              sharedFrom: store.sharedGemini, accounts: geminiAccounts)
-            } else if store.menuBarSource == .gemini {
-                Text(L("还没有 Gemini 额度记录。打开 Antigravity 后会自动更新。",
-                       "No Gemini quota recorded yet. It updates when Antigravity is open.",
-                       ja: "Gemini の使用枠は未記録です。Antigravity を開くと自動更新されます。",
-                       ko: "아직 Gemini 한도 기록이 없습니다. Antigravity를 열면 자동으로 업데이트됩니다."))
-                    .font(Theme.caption).foregroundStyle(Theme.text2)
+                if !gemini.isEmpty || !geminiAccounts.isEmpty {
+                    if !claude.isEmpty || !codex.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now,
+                                  sharedFrom: store.sharedGemini, accounts: geminiAccounts)
+                } else if store.menuBarSource == .gemini {
+                    if !claude.isEmpty || !codex.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    Text(L("还没有 Gemini 额度记录。打开 Antigravity 后会自动更新。",
+                           "No Gemini quota recorded yet. It updates when Antigravity is open.",
+                           ja: "Gemini の使用枠は未記録です。Antigravity を開くと自動更新されます。",
+                           ko: "아직 Gemini 한도 기록이 없습니다. Antigravity를 열면 자동으로 업데이트됩니다."))
+                        .font(Theme.caption).foregroundStyle(Theme.text2)
+                }
             }
 
             if let local = store.local {
                 Hairline()
-                ThroughputView(snapshot: local, isLoading: false, now: now)
-                Hairline()
+                    .padding(.vertical, 2)
                 TodayBlock(local: local, now: now)
             }
 
@@ -377,51 +489,112 @@ struct ProviderGroup: View {
     var sharedFrom: SharedQuota? = nil
     var accounts: [GeminiAccountQuota] = []
 
+    private var singleAccount: GeminiAccountQuota? {
+        accounts.count == 1 ? accounts[0] : nil
+    }
+
+    private var iconScale: CGFloat {
+        switch source {
+        case .claude: return 0.90
+        case .codex: return 1.10
+        case .gemini: return 1.10
+        }
+    }
+
+    private var primaryLimits: [LimitItem] {
+        singleAccount?.limits ?? limits
+    }
+
+    private var heroSession: LimitItem? {
+        guard accounts.count <= 1 else { return nil }
+        return primaryLimits.first { $0.kind == "session" }
+    }
+
+    private var heroWeekly: LimitItem? {
+        guard accounts.count <= 1 else { return nil }
+        return primaryLimits.first { $0.kind == "weekly_all" }
+    }
+
+    private func heroPercentColor(session: LimitItem, weekly: LimitItem?) -> Color {
+        let level = Level(percent: session.percent, severity: session.severity)
+        // 周额度已满 100% 且 5h 为 0% 时，不再用鲜绿显示 0%，避免与下方红色 100% 语义冲突
+        if session.percent == 0, let w = weekly, w.percent >= 100 {
+            return Theme.text2
+        }
+        return level.color
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
+        let effectivePlan = plan ?? singleAccount?.plan
+        let session = heroSession
+        let weekly = heroWeekly
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
                 brandIcon.frame(width: 16, height: 16).accessibilityHidden(true)
-                Text(name).font(.system(size: 13, weight: .semibold))
-                if let plan {
-                    Text(plan).font(.system(size: 11)).foregroundStyle(Theme.text2)
+                Text(name).font(.system(size: 13.5, weight: .semibold))
+                if let effectivePlan {
+                    Text(effectivePlan).font(.system(size: 11)).foregroundStyle(Theme.text2)
                 }
-                Spacer(minLength: 8)
+                if let account = singleAccount {
+                    Text("·").font(.system(size: 11)).foregroundStyle(Theme.text2.opacity(0.6))
+                    Text(account.name)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(account.name)
+                }
                 if let sharedFrom {
-                    Label(sharedFrom.device_name ?? "Mac", systemImage: "icloud")
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.text2).lineLimit(1)
+                    Image(systemName: "icloud")
+                        .font(.system(size: 10)).foregroundStyle(Theme.text2)
                         .help(L("来自 \(sharedFrom.device_name ?? "Mac") 上报的额度（\(Fmt.time(sharedFrom.observedAt)) 更新）",
                                 "Quota reported by \(sharedFrom.device_name ?? "Mac") (updated \(Fmt.time(sharedFrom.observedAt)))",
                                 ja: "\(sharedFrom.device_name ?? "Mac") が報告した使用枠（\(Fmt.time(sharedFrom.observedAt)) 更新）",
                                 ko: "\(sharedFrom.device_name ?? "Mac")에서 보고한 한도 (\(Fmt.time(sharedFrom.observedAt)) 업데이트)"))
-                } else if accounts.isEmpty {
-                    Text(L("已用", "Used", ja: "使用済み", ko: "사용량"))
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.text2)
+                }
+                Spacer(minLength: 6)
+                if let session {
+                    Text(session.percentText)
+                        .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(heroPercentColor(session: session, weekly: weekly))
+                        .lineLimit(1)
+                        .help(session.detail ?? session.title)
                 }
             }
             if accounts.isEmpty {
-                QuotaRows(limits: limits, now: now, groupGeminiLimits: source == .gemini)
+                QuotaRows(limits: limits, now: now, groupGeminiLimits: source == .gemini,
+                          inlineHeroSession: session != nil)
+            } else if let account = singleAccount {
+                let staleNote = account.isCurrent ? nil : Fmt.sessionTime(account.observedAt, now: now)
+                QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
+                          estimatedReset: !account.isCurrent, inlineHeroSession: session != nil,
+                          staleNote: staleNote)
             } else {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                     if index > 0 { Hairline() }
-                    VStack(alignment: .leading, spacing: 3) {
+                    let accSession = account.limits.first { $0.kind == "session" }
+                    let accWeekly = account.limits.first { $0.kind == "weekly_all" }
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
                             Text(account.name).font(Theme.bodyMedium).lineLimit(1).help(account.name)
                             if let plan = account.plan, plan != self.plan {
                                 Text(plan).font(Theme.caption).foregroundStyle(Theme.text2)
                             }
-                            Spacer(minLength: 4)
                             if account.isCurrent {
-                                Text(L("当前登录", "Signed in", ja: "ログイン中", ko: "로그인 중"))
-                                    .font(Theme.caption).foregroundStyle(Theme.live)
-                            } else {
-                                Text(L("上次更新 \(Fmt.sessionTime(account.observedAt, now: now))",
-                                       "Last updated \(Fmt.sessionTime(account.observedAt, now: now))",
-                                       ja: "前回更新 \(Fmt.sessionTime(account.observedAt, now: now))",
-                                       ko: "마지막 업데이트 \(Fmt.sessionTime(account.observedAt, now: now))"))
-                                    .font(Theme.caption).foregroundStyle(Theme.text2)
+                                Circle().fill(Theme.live).frame(width: 5, height: 5)
+                                    .help(L("当前登录", "Signed in", ja: "ログイン中", ko: "로그인 중"))
+                            }
+                            Spacer(minLength: 4)
+                            if let accSession {
+                                Text(accSession.percentText)
+                                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(heroPercentColor(session: accSession, weekly: accWeekly))
                             }
                         }
-                        QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true, estimatedReset: !account.isCurrent)
+                        let staleNote = account.isCurrent ? nil : Fmt.sessionTime(account.observedAt, now: now)
+                        QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
+                                  estimatedReset: !account.isCurrent, inlineHeroSession: accSession != nil,
+                                  staleNote: staleNote)
                     }
                 }
             }
@@ -432,7 +605,7 @@ struct ProviderGroup: View {
         let url = Bundle.main.url(forResource: source.rawValue, withExtension: "png")
             ?? (Bundle.main.bundleURL.pathExtension == "app" ? nil : Bundle.module.url(forResource: source.rawValue, withExtension: "png"))
         if let url, let image = NSImage(contentsOf: url) {
-            Image(nsImage: image).resizable().scaledToFit()
+            Image(nsImage: image).resizable().scaledToFit().scaleEffect(iconScale)
         } else {
             Image(systemName: source == .claude ? "sun.max.fill" : source == .gemini ? "sparkles" : "terminal.fill")
                 .foregroundStyle(source == .claude ? Theme.data : source == .gemini ? Theme.gemini : Theme.codex)
@@ -473,6 +646,7 @@ struct TodayBlock: View {
                 } label: {
                     Label(L("历史", "History", ja: "履歴", ko: "기록"), systemImage: "clock.arrow.circlepath")
                         .font(Theme.caption)
+                        .foregroundStyle(Theme.text2)
                         .padding(.vertical, 3)
                         .contentShape(Rectangle())
                 }
@@ -480,13 +654,12 @@ struct TodayBlock: View {
                 .fixedSize()
                 .help(L("打开用量历史窗口", "Open usage history", ja: "使用量の履歴を開く", ko: "사용량 기록 열기"))
             }
-            VStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     TodayMetric(label: L("输出", "Output", ja: "出力", ko: "출력"), value: Fmt.tokens(st.tokens.output))
                     TodayMetric(label: L("输入 · 含缓存", "Input · incl. cache", ja: "入力 · キャッシュ込", ko: "입력 · 캐시 포함"), value: Fmt.tokens(st.inputAll))
                     TodayMetric(label: L("请求", "Requests", ja: "リクエスト", ko: "요청"), value: Fmt.count(st.requests))
                 }
-                Hairline()
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     speedSummary(label: L("平均", "Avg", ja: "平均", ko: "평균"), value: st.avgSpeed.map { Fmt.speed($0) } ?? "—")
                     Spacer(minLength: 4)
@@ -497,7 +670,7 @@ struct TodayBlock: View {
                     Spacer(minLength: 4)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(L("API 等值", "API equiv.", ja: "API 換算", ko: "API 환산"))
-                        Text((st.unpricedRequests > 0 ? "≥" : "") + Fmt.money(st.cost)).monospacedDigit()
+                        Text(costText(st)).monospacedDigit()
                     }
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.text2)
@@ -505,11 +678,10 @@ struct TodayBlock: View {
                     .help(costHelp(st))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.group))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
+            Hairline()
+            ThroughputView(snapshot: local, isLoading: false, now: now)
             if let all = SharedCloud.shared.todayTotal(now: now) {
+                Hairline()
                 HStack(spacing: 5) {
                     Image(systemName: "icloud")
                     Text(L("全部 \(SharedCloud.shared.macCount) 台 Mac", "All \(SharedCloud.shared.macCount) Macs",
@@ -542,6 +714,11 @@ struct TodayBlock: View {
         .font(.system(size: 10.5))
         .foregroundStyle(Theme.text2)
         .lineLimit(1)
+    }
+
+    private func costText(_ st: UsageStats) -> String {
+        if st.cost == 0 && st.unpricedRequests > 0 { return "—" }
+        return (st.unpricedRequests > 0 ? "≥" : "") + Fmt.money(st.cost)
     }
 
     private func costHelp(_ st: UsageStats) -> String {
@@ -611,6 +788,8 @@ private struct QuotaRows: View {
     let now: Date
     let groupGeminiLimits: Bool
     var estimatedReset = false
+    var inlineHeroSession = false
+    var staleNote: String? = nil
     @State private var showModelLimits = false
 
     var body: some View {
@@ -618,9 +797,10 @@ private struct QuotaRows: View {
         let weekly = limits.first { $0.kind == "weekly_all" }
         let modelLimits = groupGeminiLimits ? limits.filter { $0.scope == "Claude / GPT" } : []
         let modelIDs = Set(modelLimits.map(\.id))
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             if let session {
-                LimitRow(item: session, now: now, weekly: weekly, estimatedReset: estimatedReset)
+                LimitRow(item: session, now: now, weekly: weekly, estimatedReset: estimatedReset,
+                         compactHero: inlineHeroSession, staleNote: staleNote)
             } else if let weekly {
                 WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -637,7 +817,7 @@ private struct QuotaRows: View {
 
             if !modelLimits.isEmpty {
                 DisclosureGroup(isExpanded: $showModelLimits) {
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(modelLimits) { item in
                             if item.kind.hasPrefix("weekly") {
                                 WeeklyQuota(item: item, now: now, label: LimitItem.shortLabel(kind: "weekly_all", scope: nil),
@@ -653,7 +833,7 @@ private struct QuotaRows: View {
                     .padding(.top, 4)
                 } label: {
                     Text(L("Claude / GPT 限额", "Claude / GPT limits", ja: "Claude / GPT の使用枠", ko: "Claude / GPT 한도"))
-                        .font(Theme.caption).foregroundStyle(Theme.text2)
+                        .font(.system(size: 11)).foregroundStyle(Theme.text2)
                 }
             }
         }
@@ -667,20 +847,21 @@ private struct WeeklyQuota: View {
     var estimatedReset = false
 
     var body: some View {
-        let isFull = item.percent >= 100
+        let level = Level(percent: item.percent, severity: item.severity)
         let reset = item.resetsAt.map { quotaResetLabel($0, now: now, estimated: estimatedReset) }
-        VStack(alignment: .trailing, spacing: 2) {
-            HStack(spacing: 4) {
-                Text(label ?? item.shortLabel).foregroundStyle(Theme.text2)
-                Text(item.percentText)
-                    .fontWeight(.semibold).monospacedDigit()
-                    .foregroundStyle(isFull ? Level(percent: item.percent, severity: item.severity).color : Theme.text)
-            }
-            if let reset = item.resetsAt {
-                Text(Fmt.countdown(to: reset, now: now)).foregroundStyle(Theme.text2)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(label ?? item.shortLabel).foregroundStyle(Theme.text2)
+            Text(item.percentText)
+                .fontWeight(level == .normal ? .medium : .semibold).monospacedDigit()
+                .foregroundStyle(level == .normal ? Theme.text : level.color)
+            if let r = item.resetsAt, r > now {
+                Text("· \(Fmt.duration(r.timeIntervalSince(now)))")
+                    .foregroundStyle(Theme.text2)
+                    .monospacedDigit()
             }
         }
-        .font(Theme.caption)
+        .font(.system(size: 11))
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
         .help([item.detail ?? item.title, reset].compactMap { $0 }.joined(separator: "\n"))
     }
@@ -700,6 +881,9 @@ struct LimitRow: View {
     var weekly: LimitItem? = nil
     var label: String? = nil
     var estimatedReset = false
+    /// 主 5h 行：百分比已上移至服务标题行右侧，进度条通栏展示，底部压缩为单行信息。
+    var compactHero = false
+    var staleNote: String? = nil
 
     private var level: Level { Level(percent: item.percent, severity: item.severity) }
 
@@ -710,47 +894,57 @@ struct LimitRow: View {
 
     var body: some View {
         let rowHelp = item.detail.map { "\(item.title)\n\($0)" } ?? item.title
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                HStack(spacing: 3) {
-                    Text(label ?? item.shortLabel).font(Theme.bodyMedium).lineLimit(1)
-                    if item.detail != nil {
-                        Image(systemName: "info.circle").font(.system(size: 9.5)).foregroundStyle(Theme.text2)
-                    }
+        let barHelp = elapsed.map { value in
+            let percent = Int((value * 100).rounded())
+            return L("竖线：时间已过 \(percent)%", "Marker: \(percent)% of window elapsed",
+                     ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
+        } ?? rowHelp
+
+        VStack(alignment: .leading, spacing: 6) {
+            if compactHero {
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 6)
+                    .help(barHelp)
+            } else {
+                HStack(spacing: 6) {
+                    Text(label ?? item.shortLabel).font(Theme.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(item.percentText)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(level.color)
                 }
-                .layoutPriority(1)
                 .help(rowHelp)
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 7)
-                    .frame(minWidth: 24)
-                    .help(elapsed.map { value in
-                        let percent = Int((value * 100).rounded())
-                        return L("竖线：时间已过 \(percent)%", "Marker: \(percent)% of window elapsed",
-                                 ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
-                    } ?? rowHelp)
-                Text(item.percentText)
-                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(level == .normal ? Theme.text : level.color)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .frame(width: 51, alignment: .trailing)
-                    .help(item.isEstimated
-                          ? L("根据本机新增 token 估算，下次接口刷新时校正。",
-                              "Estimated from new local tokens. Corrected at the next quota refresh.",
-                              ja: "ローカルの新規トークンから推定。次の更新で補正されます。",
-                              ko: "새 로컬 토큰으로 추정합니다. 다음 한도 새로 고침 시 보정됩니다.")
-                          : rowHelp)
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 5.5)
+                    .help(barHelp)
             }
 
             if item.resetsAt != nil || weekly != nil {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if let reset = item.resetsAt {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(Fmt.countdown(to: reset, now: now)).font(Theme.caption.weight(.semibold))
-                            if reset > now {
-                                Text(quotaResetLabel(reset, now: now, estimated: estimatedReset))
-                                    .font(Theme.caption).foregroundStyle(Theme.text2)
+                        if reset > now {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(Fmt.countdown(to: reset, now: now))
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.time)
+                                Text("· \(Fmt.time(reset))")
+                                    .font(.system(size: 10.5).monospacedDigit())
+                                    .foregroundStyle(Theme.text2)
                             }
+                            .lineLimit(1)
+                            .help(quotaResetLabel(reset, now: now, estimated: estimatedReset))
+                        } else {
+                            let expired = L("已到重置时间", "Reset due", ja: "リセット時刻", ko: "재설정 시간")
+                            Text(staleNote.map { "\(expired) · \($0)" } ?? Fmt.countdown(to: reset, now: now))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(1)
+                                .help(staleNote.map { L("上次更新 \($0)", "Updated \($0)", ja: "前回更新 \($0)", ko: "마지막 업데이트 \($0)") } ?? rowHelp)
                         }
-                        .fixedSize(horizontal: false, vertical: true)
+                    } else if let staleNote {
+                        Text(L("更新于 \(staleNote)", "Updated \(staleNote)", ja: "\(staleNote) 更新", ko: "\(staleNote) 업데이트"))
+                            .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                    } else {
+                        Text(label ?? item.shortLabel)
+                            .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     if let weekly { WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset) }
@@ -1366,6 +1560,11 @@ struct UsageBar: View {
     let color: Color
     var height: CGFloat = 4
 
+    private var visibleMarker: Double? {
+        guard let m = marker, m > 0.01, m < 0.99 else { return nil }
+        return m
+    }
+
     var body: some View {
         GeometryReader { g in
             let w = g.size.width
@@ -1373,7 +1572,7 @@ struct UsageBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.track).frame(height: height)
                 Capsule().fill(color).frame(width: f > 0 ? max(height, f * w) : 0, height: height)
-                if let m = marker {
+                if let m = visibleMarker {
                     Rectangle()
                         .fill(Theme.marker)
                         .frame(width: 1, height: height + 6)
@@ -1382,7 +1581,7 @@ struct UsageBar: View {
             }
             .frame(height: g.size.height)
         }
-        .frame(height: marker == nil ? height : height + 6)
+        .frame(height: visibleMarker == nil ? height : height + 6)
     }
 }
 

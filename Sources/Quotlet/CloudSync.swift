@@ -177,8 +177,11 @@ final class CloudSync: ObservableObject {
                         sent = true
                     }
                 }
-                let gemini = supportsGeminiAccounts && !l.geminiQuota.accounts.isEmpty
+                var gemini = supportsGeminiAccounts && !l.geminiQuota.accounts.isEmpty
                     ? l.geminiQuota.accounts : [l.geminiLimits].compactMap { $0 }
+                if let cli = l.geminiQuota.cliLimits, !gemini.contains(where: { $0.account == nil }) {
+                    gemini.append(cli)
+                }
                 for g in gemini {
                     let account = supportsGeminiAccounts ? g.account : nil
                     let snapshot = UsageSnapshot(limits: g.limitItems(now: g.observedAt), breakdown: [],

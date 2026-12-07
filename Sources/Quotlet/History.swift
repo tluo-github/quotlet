@@ -164,6 +164,7 @@ struct HistoryData {
     let projectUsage: [String: [Date: [Source: TokenCount]]]
     let rawProjectUsage: [String: [Date: [Source: TokenCount]]]
     let projectMembers: [String: [String: Int]]
+    let vendors: [VendorUsage]
     let models: [(name: String, source: String, output: Int, speed: Double?)]
     let activeDays: Int
 
@@ -204,6 +205,7 @@ struct HistoryData {
             projectMembers[name, default: [:]][rawName, default: 0] += tokens.total
         }
         var models: [String: (source: String, output: Int, timedOut: Int, secs: Double)] = [:]
+        var vendorMap: [AIVendor: VendorUsage] = [:]
         var active = Set<String>()
         let prevStart = cal.date(byAdding: .day, value: -max(1, days), to: start)!
 
@@ -226,6 +228,10 @@ struct HistoryData {
                 e.output += m.tokens.output
                 if let (out, d) = m.timed { e.timedOut += out; e.secs += d }
                 models[m.model] = e
+                let vendor = AIVendor.detect(model: m.model, source: m.source)
+                var ve = vendorMap[vendor] ?? VendorUsage(vendor: vendor)
+                ve.add(model: m.model, tokens: m.tokens, requests: 1)
+                vendorMap[vendor] = ve
             }
             if total.requests > 0 { active.insert(HistoryStore.dayKey(start)) }
         } else {
@@ -249,6 +255,10 @@ struct HistoryData {
                 e.timedOut += r.timedOutput
                 e.secs += r.timedSeconds
                 models[r.model] = e
+                let vendor = AIVendor.detect(model: r.model, sourceRaw: r.source)
+                var ve = vendorMap[vendor] ?? VendorUsage(vendor: vendor)
+                ve.add(model: r.model, tokens: r.tokens, requests: r.requests)
+                vendorMap[vendor] = ve
                 if r.requests > 0 { active.insert(r.day) }
             }
             // 峰值速度只在本机日志里有（每日汇总不存单条回复）
@@ -268,6 +278,9 @@ struct HistoryData {
             projectUsage: projectUsage,
             rawProjectUsage: rawProjectUsage,
             projectMembers: projectMembers,
+            vendors: vendorMap.values
+                .filter { $0.tokens.total > 0 }
+                .sorted { $0.tokens.total == $1.tokens.total ? $0.vendor.rawValue < $1.vendor.rawValue : $0.tokens.total > $1.tokens.total },
             models: models.map { (Fmt.modelName($0.key), $0.value.source, $0.value.output,
                                   $0.value.secs > 0 ? Double($0.value.timedOut) / $0.value.secs : nil) }
                 .filter { $0.2 > 0 }.sorted { $0.2 > $1.2 }.prefix(6).map { $0 },
@@ -301,6 +314,9 @@ struct HistoryView: View {
                     }
                     KPIRow(data: data)
                     UsageChartCard(data: data, metric: $metric)
+                    if !data.vendors.isEmpty {
+                        VendorBreakdownCard(vendors: data.vendors)
+                    }
                     ProjectTrendCard(data: data, now: ctx.date, knownProjects: knownProjects)
                     HStack(alignment: .top, spacing: 16) {
                         QuotaHistoryCard(readings: history.quota, now: ctx.date)
@@ -1188,6 +1204,107 @@ private struct ProjectTrendCard: View {
     private func dateLabel(_ date: Date) -> String { data.unit == .hour ? Fmt.time(date) : Fmt.shortDay(date) }
     private func projectName(_ name: String) -> String {
         name.isEmpty ? L("未知项目", "Unknown project", ja: "不明なプロジェクト", ko: "알 수 없는 프로젝트") : name
+    }
+}
+
+private struct VendorBreakdownCard: View {
+    let vendors: [VendorUsage]
+
+    private func color(for vendor: AIVendor) -> Color {
+        switch vendor {
+        case .anthropic: return Theme.data
+        case .openai: return Theme.codex
+        case .google: return Theme.gemini
+        }
+    }
+
+    var body: some View {
+        let grandTotal = max(1, vendors.reduce(0) { $0 + $1.tokens.total })
+        let sumTokens = vendors.reduce(TokenCount()) { acc, v in
+            TokenCount(input: acc.input + v.tokens.input, output: acc.output + v.tokens.output,
+                       cacheRead: acc.cacheRead + v.tokens.cacheRead, cacheWrite: acc.cacheWrite + v.tokens.cacheWrite)
+        }
+        let sumRequests = vendors.reduce(0) { $0 + $1.requests }
+        let sumCost = vendors.reduce(0.0) { $0 + $1.cost }
+        let sumUnpriced = vendors.reduce(0) { $0 + $1.unpricedRequests }
+
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(L("按 AI 厂商", "By AI vendor", ja: "AI ベンダー別", ko: "AI 벤더별"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Text(L("按官方已公开 API 单价预估", "Estimated at published official API prices",
+                           ja: "公開公式 API 単価で試算", ko: "공개된 공식 API 단가 기준 추정"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text2)
+                }
+
+                // 列头
+                HStack(spacing: 12) {
+                    Text(L("厂商", "Vendor", ja: "ベンダー", ko: "벤더")).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(L("总 token", "Total", ja: "合計", ko: "합계")).frame(width: 88, alignment: .trailing)
+                    Text(L("输入", "Input", ja: "入力", ko: "입력")).frame(width: 78, alignment: .trailing)
+                    Text(L("输出", "Output", ja: "出力", ko: "출력")).frame(width: 78, alignment: .trailing)
+                    Text(L("缓存", "Cache", ja: "キャッシュ", ko: "캐시")).frame(width: 88, alignment: .trailing)
+                    Text(L("请求", "Requests", ja: "リクエスト", ko: "요청")).frame(width: 68, alignment: .trailing)
+                    Text(L("API 预估", "API est.", ja: "API 試算", ko: "API 추정")).frame(width: 96, alignment: .trailing)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.text2)
+
+                Hairline()
+
+                ForEach(vendors) { v in
+                    let frac = Double(v.tokens.total) / Double(grandTotal)
+                    let pct = Int((frac * 100).rounded())
+                    let c = color(for: v.vendor)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 12) {
+                            HStack(spacing: 7) {
+                                Circle().fill(c).frame(width: 8, height: 8)
+                                Text(v.vendor.title).font(.system(size: 13, weight: .medium))
+                                Text("\(pct)%").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Theme.text2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(Fmt.tokens(v.tokens.total)).font(.system(size: 12.5, weight: .semibold).monospacedDigit()).frame(width: 88, alignment: .trailing)
+                            Text(Fmt.tokens(v.tokens.input)).font(.system(size: 12).monospacedDigit()).frame(width: 78, alignment: .trailing)
+                            Text(Fmt.tokens(v.tokens.output)).font(.system(size: 12).monospacedDigit()).frame(width: 78, alignment: .trailing)
+                            Text(Fmt.tokens(v.cacheTotal)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.text2).frame(width: 88, alignment: .trailing)
+                            Text(Fmt.count(v.requests)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.text2).frame(width: 68, alignment: .trailing)
+                            Text(v.costText)
+                                .font(.system(size: 12.5, weight: v.cost > 0 ? .semibold : .regular).monospacedDigit())
+                                .foregroundStyle(v.cost > 0 ? Theme.text : Theme.text2)
+                                .frame(width: 96, alignment: .trailing)
+                        }
+                        UsageBar(fraction: frac, marker: nil, color: c, height: 3.5)
+                    }
+                    .help(v.costHelp)
+                }
+
+                if vendors.count > 1 {
+                    Hairline()
+                    HStack(spacing: 12) {
+                        Text(L("合计", "Total", ja: "合計", ko: "합계"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.text2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Fmt.tokens(sumTokens.total)).font(.system(size: 12.5, weight: .semibold).monospacedDigit()).frame(width: 88, alignment: .trailing)
+                        Text(Fmt.tokens(sumTokens.input)).font(.system(size: 12).monospacedDigit()).frame(width: 78, alignment: .trailing)
+                        Text(Fmt.tokens(sumTokens.output)).font(.system(size: 12).monospacedDigit()).frame(width: 78, alignment: .trailing)
+                        Text(Fmt.tokens(sumTokens.cacheRead + sumTokens.cacheWrite)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.text2).frame(width: 88, alignment: .trailing)
+                        Text(Fmt.count(sumRequests)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.text2).frame(width: 68, alignment: .trailing)
+                        let sumCostText = (sumCost == 0 && sumUnpriced > 0)
+                            ? L("未定价", "Unpriced", ja: "価格不明", ko: "미정")
+                            : ((sumUnpriced > 0 ? "≥" : "") + Fmt.money(sumCost))
+                        Text(sumCostText)
+                            .font(.system(size: 12.5, weight: sumCost > 0 ? .semibold : .regular).monospacedDigit())
+                            .foregroundStyle(sumCost > 0 ? Theme.text : Theme.text2)
+                            .frame(width: 96, alignment: .trailing)
+                    }
+                }
+            }
+        }
     }
 }
 

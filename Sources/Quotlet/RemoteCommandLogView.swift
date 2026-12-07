@@ -443,13 +443,13 @@ struct RemoteTab: View {
                         .foregroundStyle(Theme.text2)
                     ChipButton(title: L("登录", "Sign in", ja: "ログイン", ko: "로그인")) { cloud.signIn() }
                 }
-                .padding(12)
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.group))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
             } else {
                 statusCard
+                Hairline()
                 historySection
+                Hairline()
                 liveLogSection
             }
         }
@@ -511,8 +511,6 @@ struct RemoteTab: View {
                 }
             }
 
-            Hairline()
-
             HStack(spacing: 8) {
                 ChipButton(title: L("重连拉取", "Sync Queue", ja: "再接続", ko: "재연결")) {
                     remote.reconnectAndSync()
@@ -528,10 +526,8 @@ struct RemoteTab: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.text2)
             }
+            .padding(.top, 2)
         }
-        .padding(11)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.group))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
     private func miniCap(_ title: String, ok: Bool) -> some View {
@@ -571,12 +567,15 @@ struct RemoteTab: View {
                        ko: "아직 수신한 원격 명령이 없습니다."))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text2)
-                    .padding(10)
+                    .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Theme.group))
             } else {
-                ForEach(remote.recentHistory.prefix(15)) { item in
-                    compactHistoryCard(item)
+                let items = Array(remote.recentHistory.prefix(15))
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Hairline() }
+                        compactHistoryCard(item)
+                    }
                 }
             }
         }
@@ -642,9 +641,10 @@ struct RemoteTab: View {
                     .foregroundStyle(Theme.text2)
                     .lineLimit(expanded ? nil : 3)
                     .textSelection(.enabled)
-                    .padding(6)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.surface))
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.hover))
             }
 
             if let err = item.error, !err.isEmpty {
@@ -655,9 +655,7 @@ struct RemoteTab: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.group))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline, lineWidth: 1))
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onTapGesture {
             if expanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
@@ -714,8 +712,7 @@ struct RemoteTab: View {
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.group))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.hover))
             }
         }
     }

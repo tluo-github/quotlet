@@ -166,6 +166,19 @@ struct LocalSnapshot {
             .sorted { $0.tokens.total > $1.tokens.total }
     }
 
+    func vendors(since: Date) -> [VendorUsage] {
+        var by: [AIVendor: VendorUsage] = [:]
+        for m in messages where m.ts >= since {
+            let v = AIVendor.detect(model: m.model, source: m.source)
+            var entry = by[v] ?? VendorUsage(vendor: v)
+            entry.add(model: m.model, tokens: m.tokens, requests: 1)
+            by[v] = entry
+        }
+        return by.values
+            .filter { $0.tokens.total > 0 }
+            .sorted { $0.tokens.total == $1.tokens.total ? $0.vendor.rawValue < $1.vendor.rawValue : $0.tokens.total > $1.tokens.total }
+    }
+
     /// 最近 days 天每天的 token（北京时间自然日），最早的在前。
     func daily(days: Int, now: Date) -> [(day: Date, tokens: TokenCount)] {
         let cal = Fmt.calendar

@@ -11,33 +11,41 @@ import SwiftUI
 //   大数字用常规字重 + 等宽数字（细字重笔画太细，看着发灰），其余保持安静。
 
 extension Color {
-    static func dynamic(light: UInt32, dark: UInt32) -> Color {
+    static func dynamic(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
                            green: CGFloat((hex >> 8) & 0xFF) / 255,
                            blue: CGFloat(hex & 0xFF) / 255,
-                           alpha: 1)
+                           alpha: alpha)
         })
     }
 }
 
 enum Theme {
-    // 数据正文使用不透明前景色，保持菜单栏面板中的文字对比度。
+    // 数据正文使用不透明前景色，次要说明文字拉开明确灰度层级（在玻璃底上依然保持高对比度）。
     static let text = Color.dynamic(light: 0x000000, dark: 0xF5F5F5)
-    static let text2 = Color.dynamic(light: 0x383836, dark: 0xCFCFCB)
+    static let text2 = Color.dynamic(light: 0x5C5C60, dark: 0xA2A2A8)
 
-    // 中性色（略带暖调，避免纯灰的冷硬感）
-    static let surface = Color.dynamic(light: 0xFAFAF8, dark: 0x1C1C1E)   // 面板底，不透明
-    static let ink = Color.dynamic(light: 0x1F1F1E, dark: 0xF2F2F0)       // 墨色：进度条 / 选中
-    static let inkSoft = Color.dynamic(light: 0xD3D3CF, dark: 0x4A4A4C)   // 图表里未选中的柱子
-    static let track = Color.dynamic(light: 0xE2E2DE, dark: 0x333335)     // 进度条底槽
-    static let hairline = Color.dynamic(light: 0xE9E9E6, dark: 0x2E2E30)  // 分隔线
-    static let hover = Color.dynamic(light: 0xF0F0ED, dark: 0x2A2A2C)
-    static let group = Color.dynamic(light: 0xFFFFFF, dark: 0x252527)     // 设置分组容器
-    static let divider = Color.dynamic(light: 0xDADAD5, dark: 0x3C3C3F)   // 设置里的分割线，比 hairline 明显
-    static let marker = Color.dynamic(light: 0x8E8E8A, dark: 0x8E8E90)    // 时间进度刻度
+    // 中性色：半透明混合色在毛玻璃与纯色窗口下都能自然融合
+    static let surface = Color.dynamic(light: 0xFAFAF8, dark: 0x1C1C1E)                                // 独立窗口底（历史页）
+    static let ink = Color.dynamic(light: 0x1F1F1E, dark: 0xF2F2F0)                                    // 墨色：选中 / 头像
+    static let inkSoft = Color.dynamic(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.18) // 图表里未选中的柱子
+    static let track = Color.dynamic(light: 0x000000, lightAlpha: 0.09, dark: 0xFFFFFF, darkAlpha: 0.13)   // 进度条底槽
+    static let hairline = Color.dynamic(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.09) // 细分隔线
+    static let hover = Color.dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.09)
+    static let group = Color.dynamic(light: 0xFFFFFF, dark: 0x252527)                                  // 独立窗口分组容器
+    static let glassCard = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.94, dark: 0xFFFFFF, darkAlpha: 0.075) // 亮白轻磨砂内模块，兼顾通透与白底图标融合
+    static let panelTint = Color.dynamic(light: 0xF7F7F9, lightAlpha: 0.80, dark: 0x161618, darkAlpha: 0.44) // 亮洁毛玻璃罩层，无白卡片时依然清透干净
+    static let glassRimTop = Color.dynamic(light: 0x000000, lightAlpha: 0.045, dark: 0xFFFFFF, darkAlpha: 0.15)
+    static let glassRimBottom = Color.dynamic(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.04)
+    static let glassShadow = Color.dynamic(light: 0x000000, lightAlpha: 0.045, dark: 0x000000, darkAlpha: 0.24)
+    static let segmentTrack = Color.dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0x000000, darkAlpha: 0.30) // 顶部分段栏底槽
+    static let segmentActive = Color.dynamic(light: 0xFFFFFF, lightAlpha: 0.95, dark: 0xFFFFFF, darkAlpha: 0.15) // 顶部分段栏选中态
+    static let divider = Color.dynamic(light: 0x000000, lightAlpha: 0.12, dark: 0xFFFFFF, darkAlpha: 0.14) // 较明显分割线
+    static let marker = Color.dynamic(light: 0x000000, lightAlpha: 0.36, dark: 0xFFFFFF, darkAlpha: 0.44)  // 时间进度刻度
 
     // 数据色：Claude 珊瑚橙，只用在图表（统计页柱状图、模型占比）和 Pro 标签。
     // 已用 dataviz 校验脚本检查：对比度浅色 / 深色都 >= 3:1。
@@ -53,7 +61,7 @@ enum Theme {
     // 状态色。警告用琥珀而不是橙，和数据色区分；状态永远配文字。
     static let warning = Color.dynamic(light: 0xA87400, dark: 0xE5B83A)
     static let critical = Color.dynamic(light: 0xC9372C, dark: 0xFF6F61)
-    static let live = Color.dynamic(light: 0x23864D, dark: 0x4FCB85)
+    static let live = Color.dynamic(light: 0x1E7E45, dark: 0x4FCB85)
 
     // 时间色：重置时间是用户最关心的信息之一，单独一个蓝色，不借用状态色（会被误读成警告）。
     // 对比度：浅色在面板底上 ≈5.3:1，深色 ≈6.8:1。
