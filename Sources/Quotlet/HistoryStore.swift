@@ -30,7 +30,8 @@ final class HistoryStore: ObservableObject {
 
     struct QuotaReading: Codable {
         let ts: Date
-        let provider: String     // claude / codex
+        let provider: String     // claude / codex / gemini
+        var accountKey: String? = nil
         let kind: String         // session / weekly_all / weekly_scoped:<名字>
         let percent: Double
     }
@@ -106,14 +107,14 @@ final class HistoryStore: ObservableObject {
     }
 
     /// 记一笔额度读数（和同一条额度的上一笔一样、且不到 30 分钟就不记）
-    func record(provider: String, items: [LimitItem], at ts: Date = Date()) {
+    func record(provider: String, items: [LimitItem], at ts: Date = Date(), accountKey: String? = nil) {
         guard !items.isEmpty else { return }
         var changed = false
         for it in items {
             let kind = it.kind.hasSuffix("_scoped") ? "\(it.kind):\(it.scope ?? "")" : it.kind
-            let last = quota.last { $0.provider == provider && $0.kind == kind }
+            let last = quota.last { $0.provider == provider && $0.accountKey == accountKey && $0.kind == kind }
             if let last, abs(last.percent - it.percent) < 0.5, ts.timeIntervalSince(last.ts) < 1800 { continue }
-            quota.append(QuotaReading(ts: ts, provider: provider, kind: kind, percent: it.percent))
+            quota.append(QuotaReading(ts: ts, provider: provider, accountKey: accountKey, kind: kind, percent: it.percent))
             changed = true
         }
         guard changed else { return }

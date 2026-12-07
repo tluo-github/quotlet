@@ -47,6 +47,7 @@ final class CloudSync: ObservableObject {
     private var sentDaily: [String: String]?
     private var sentHeartbeatSig: String?
     private var heartbeatSent = false
+    private var supportsGeminiAccounts = false
     private var lastRequestAt = Date.distantPast
     private var capabilities: DeviceCapabilities?
     private var pendingEvents: [[String: Any]] = []
@@ -125,6 +126,7 @@ final class CloudSync: ObservableObject {
         sentDaily = nil
         sentHeartbeatSig = nil
         heartbeatSent = false
+        supportsGeminiAccounts = false
     }
 
     /// 同一时间只跑一轮；跑的过程中又有新数据，跑完再来一轮
@@ -146,7 +148,7 @@ final class CloudSync: ObservableObject {
             let hb = heartbeatPayload()
             let hbSig = Self.signature(hb)
             if !heartbeatSent || sentHeartbeatSig != hbSig {
-                try await send("POST", "/api/ingest/heartbeat", hb, token: token)
+                try await sendHeartbeat(hb, token: token)
                 heartbeatSent = true
                 sentHeartbeatSig = hbSig
                 sent = true
@@ -175,12 +177,17 @@ final class CloudSync: ObservableObject {
                         sent = true
                     }
                 }
-                if let g = l.geminiLimits {
-                    let snapshot = UsageSnapshot(limits: g.limitItems(now: Date()), breakdown: [], breakdownStart: nil, extra: nil, plan: g.planTitle)
-                    let (payload, sig) = Self.usagePayload(snapshot, at: g.observedAt, provider: "gemini")
-                    if sentUsage["gemini"] != sig {
+                let gemini = supportsGeminiAccounts && !l.geminiQuota.accounts.isEmpty
+                    ? l.geminiQuota.accounts : [l.geminiLimits].compactMap { $0 }
+                for g in gemini {
+                    let account = supportsGeminiAccounts ? g.account : nil
+                    let snapshot = UsageSnapshot(limits: g.limitItems(now: g.observedAt), breakdown: [],
+                                                 breakdownStart: nil, extra: nil, plan: g.planTitle)
+                    let (payload, sig) = Self.usagePayload(snapshot, at: g.observedAt, provider: "gemini", account: account)
+                    let key = "gemini:" + (account?.key ?? "default")
+                    if sentUsage[key] != sig {
                         try await send("PUT", "/api/ingest/usage", payload, token: token)
-                        sentUsage["gemini"] = sig
+                        sentUsage[key] = sig
                         sent = true
                     }
                 }
@@ -189,7 +196,7 @@ final class CloudSync: ObservableObject {
             }
             if !sent && Date().timeIntervalSince(lastRequestAt) >= Self.heartbeatInterval - 5 {
                 let hb = heartbeatPayload()
-                try await send("POST", "/api/ingest/heartbeat", hb, token: token)
+                try await sendHeartbeat(hb, token: token)
                 sentHeartbeatSig = Self.signature(hb)
             }
             lastError = nil
@@ -237,12 +244,24 @@ final class CloudSync: ObservableObject {
 
     private enum SyncError: Error { case unauthorized }
 
-    private func send(_ method: String, _ path: String, _ body: [String: Any], token: String) async throws {
-        let (_, status) = try await Cloud.request(method, path, json: body, token: token)
+    private func sendHeartbeat(_ body: [String: Any], token: String) async throws {
+        let data = try await send("POST", "/api/ingest/heartbeat", body, token: token)
+        let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let supportsAccounts = response?["gemini_accounts"] as? Bool ?? false
+        if supportsAccounts != supportsGeminiAccounts {
+            sentUsage = sentUsage.filter { !$0.key.hasPrefix("gemini:") }
+            supportsGeminiAccounts = supportsAccounts
+        }
+    }
+
+    @discardableResult
+    private func send(_ method: String, _ path: String, _ body: [String: Any], token: String) async throws -> Data {
+        let (data, status) = try await Cloud.request(method, path, json: body, token: token)
         if status == 401 { throw SyncError.unauthorized }
         guard (200..<300).contains(status) else { throw CloudError.http(status) }
         lastRequestAt = Date()
         lastSyncAt = lastRequestAt
+        return data
     }
 
     // MARK: 数据格式
@@ -260,7 +279,7 @@ final class CloudSync: ObservableObject {
         return String(decoding: d, as: UTF8.self)
     }
 
-    private static func usagePayload(_ u: UsageSnapshot, at: Date, provider: String) -> ([String: Any], String) {
+    private static func usagePayload(_ u: UsageSnapshot, at: Date, provider: String, account: GeminiAccount? = nil) -> ([String: Any], String) {
         let limits: [[String: Any]] = u.limits.map { l in
             var d: [String: Any] = ["kind": l.kind, "title": l.title, "percent": l.percent]
             if let s = l.scope { d["scope"] = s }
@@ -270,6 +289,10 @@ final class CloudSync: ObservableObject {
         }
         var payload: [String: Any] = ["provider": provider, "limits": limits, "fetched_at": ms(at)]
         if let plan = u.plan { payload["plan"] = plan }
+        if let account {
+            payload["account_key"] = account.key
+            payload["account_name"] = account.name
+        }
         // 额度变更立即上传；数值不变时每 15 分钟补一条采样，保留可读的历史趋势。
         let sigLimits = limits.map { $0.filter { $0.key != "title" } }
         let sig = signature(["plan": u.plan ?? "", "limits": sigLimits, "sample": Int(at.timeIntervalSince1970 / 900)])
@@ -291,6 +314,7 @@ final class CloudSync: ObservableObject {
             payload["capabilities"] = capabilities.jsonObject()
         }
         if let local {
+            payload["gemini_account_key"] = local.geminiQuota.activeKey as Any? ?? NSNull()
             let cutoff = Date().addingTimeInterval(-30 * 86400)
             var seen = Set<String>()
             var projects: [String] = []

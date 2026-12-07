@@ -3,6 +3,15 @@ import AppKit
 import Foundation
 import ServiceManagement
 
+struct GeminiAccountQuota: Identifiable {
+    let id: String
+    let name: String
+    let plan: String?
+    let observedAt: Date
+    let limits: [LimitItem]
+    let isCurrent: Bool
+}
+
 @MainActor
 final class Store: ObservableObject {
     @Published private(set) var usage: UsageSnapshot?
@@ -91,7 +100,9 @@ final class Store: ObservableObject {
     }
     var sharedGemini: SharedQuota? {
         let now = Date()
-        return SharedCloud.shared.quota(.gemini, localObservedAt: local?.geminiLimits?.observedAt, localLimits: local?.geminiLimits?.limitItems(now: now) ?? [], now: now)
+        let account = local?.geminiQuota.activeKey ?? local?.geminiLimits?.account?.key ?? "default"
+        return SharedCloud.shared.quota(.gemini, account: account, localObservedAt: local?.geminiLimits?.observedAt,
+                                        localLimits: local?.geminiLimits?.limitItems(now: now) ?? [], now: now)
     }
     /// 本机或其他 Mac 有 Claude 额度可显示
     var hasClaudeQuotaDisplay: Bool { hasClaudeQuotaSource || sharedClaude != nil }
@@ -295,6 +306,32 @@ final class Store: ObservableObject {
         return local?.geminiLimits?.limitItems(now: now) ?? []
     }
     var geminiPlan: String? { sharedGemini.map { $0.plan } ?? local?.geminiLimits?.planTitle }
+    func geminiAccountQuotas(now: Date) -> [GeminiAccountQuota] {
+        let quota = local?.geminiQuota ?? GeminiQuotaRead()
+        let localAccounts = quota.accounts.filter { $0.account != nil }
+        var keys = Set(localAccounts.compactMap { $0.account?.key })
+        if let activeKey = quota.activeKey { keys.insert(activeKey) }
+        if keys.isEmpty, local?.geminiLimits == nil { keys = SharedCloud.shared.geminiAccountKeys }
+
+        return keys.compactMap { key -> GeminiAccountQuota? in
+            let cached = localAccounts.first { $0.account?.key == key }
+            let current = key == quota.activeKey
+            let shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
+                                                 localLimits: cached?.limitItems(now: now) ?? [], now: now)
+            if let shared, let name = cached?.account?.name ?? shared.account_name {
+                return GeminiAccountQuota(id: key, name: name, plan: shared.plan, observedAt: shared.observedAt,
+                                          limits: shared.limitItems(now: now, preserveObserved: !current), isCurrent: current)
+            }
+            guard let cached, let name = cached.account?.name else { return nil }
+            return GeminiAccountQuota(id: key, name: name, plan: cached.planTitle, observedAt: cached.observedAt,
+                                      limits: cached.limitItems(now: now, preserveObserved: !current), isCurrent: current)
+        }.sorted {
+            if $0.isCurrent != $1.isCurrent { return $0.isCurrent }
+            if $0.observedAt != $1.observedAt { return $0.observedAt > $1.observedAt }
+            return $0.id < $1.id
+        }
+    }
+
     private var timers: [Timer] = []
     private var sharedWatch: AnyCancellable?
 
@@ -531,9 +568,12 @@ final class Store: ObservableObject {
             if let c = snap.codexLimits {
                 Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: Date()))
             }
-            if let g = snap.geminiLimits { HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: Date()), at: g.observedAt) }
             if let g = snap.geminiLimits {
-                Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()))
+                HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
+                                           at: g.observedAt, accountKey: g.account?.key)
+                if g.account == nil || g.account?.key == snap.geminiQuota.activeKey {
+                    Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()), account: g.account)
+                }
             }
             CloudSync.shared.localUpdated(snap)   // 演示模式下 CloudSync 自己不上报
             RemoteCommandManager.shared.localUpdated(snap)
@@ -597,7 +637,9 @@ final class Store: ObservableObject {
         let now = Date()
         if let u = displayedClaudeUsage(now: now) { Notifier.shared.evaluate(u, now: now) }
         if let c = local?.codexLimits { Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: now), now: now) }
-        if let g = local?.geminiLimits { Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: now), now: now) }
+        if let local, let g = local.geminiLimits, g.account == nil || g.account?.key == local.geminiQuota.activeKey {
+            Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: now), now: now, account: g.account)
+        }
     }
 
     func sendTestNotification() {

@@ -12,6 +12,7 @@ struct SharedQuota: Decodable, Identifiable {
     let device_name: String?
     let provider: String
     let account_key: String?
+    let account_name: String?
     let plan: String?
     let fetched_at: Double
     let limits: [SharedLimit]
@@ -20,10 +21,10 @@ struct SharedQuota: Decodable, Identifiable {
     var observedAt: Date { Date(timeIntervalSince1970: fetched_at / 1000) }
 
     /// 与本机 Codex 逻辑一致：已过重置时间的窗口按 0% 显示。
-    func limitItems(now: Date) -> [LimitItem] {
+    func limitItems(now: Date, preserveObserved: Bool = false) -> [LimitItem] {
         limits.enumerated().map { index, l in
             let reset = l.resets_at.map { Date(timeIntervalSince1970: $0 / 1000) }
-            let expired = reset.map { $0 <= now } ?? false
+            let expired = !preserveObserved && (reset.map { $0 <= now } ?? false)
             return LimitItem(id: "shared-\(id)-\(index)", kind: l.kind, title: l.title ?? l.kind,
                              percent: expired ? 0 : l.percent, severity: expired ? nil : l.severity,
                              resetsAt: expired ? nil : reset, scope: l.scope)
@@ -161,9 +162,17 @@ final class SharedCloud: ObservableObject {
     /// 跨设备合并只在多台 Mac 时有意义
     var hasOtherMacs: Bool { macCount > 1 }
 
-    func quota(_ provider: Source, localObservedAt: Date?, localLimits: [LimitItem] = [], now: Date = Date()) -> SharedQuota? {
+    var geminiAccountKeys: Set<String> {
+        guard CloudSync.shared.isActive else { return [] }
+        return Set(quotas.compactMap { quota in
+            quota.provider == "gemini" && quota.account_name != nil && quota.device_id != Cloud.shared.deviceId
+                ? quota.account_key : nil
+        })
+    }
+
+    func quota(_ provider: Source, account: String = "default", localObservedAt: Date?, localLimits: [LimitItem] = [], now: Date = Date()) -> SharedQuota? {
         guard CloudSync.shared.isActive else { return nil }
-        return SharedQuotaResolver.newest(quotas, provider: provider.rawValue,
+        return SharedQuotaResolver.newest(quotas, provider: provider.rawValue, account: account,
                                           localObservedAt: localObservedAt, excludingDevice: Cloud.shared.deviceId,
                                           localLimits: localLimits, now: now)
     }

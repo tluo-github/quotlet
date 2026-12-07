@@ -80,16 +80,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         evaluate(provider: "Claude", limits: usage.limits, now: now)
     }
 
-    func evaluate(provider: String, limits items: [LimitItem], now: Date = Date()) {
+    func evaluate(provider: String, limits items: [LimitItem], now: Date = Date(), account: GeminiAccount? = nil) {
         guard !Cloud.isPreview else { return }
         guard let center else { return }
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
-            DispatchQueue.main.async { self.evaluateAuthorized(provider: provider, limits: items, now: now) }
+            let identity = account.map { provider + "-" + $0.key } ?? provider
+            let displayName = account.map { provider + " · " + $0.name } ?? provider
+            DispatchQueue.main.async { self.evaluateAuthorized(provider: identity, displayName: displayName, limits: items, now: now) }
         }
     }
 
-    private func evaluateAuthorized(provider: String, limits items: [LimitItem], now: Date) {
+    private func evaluateAuthorized(provider: String, displayName: String, limits items: [LimitItem], now: Date) {
         guard let center else { return }
         let d = UserDefaults.standard
         let resetPrefix = Self.resetPrefix + provider.lowercased() + "|"
@@ -105,7 +107,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
         for item in limits {
             Self.updateAlertWindow(provider: provider, item: item, sent: &sent, now: now)
-            let title = item.title.hasPrefix(provider) ? item.title : "\(provider) · \(item.title)"
+            let title = item.title.hasPrefix(displayName) ? item.title : "\(displayName) · \(item.title)"
             let when = item.resetsAt.map { r in
                 L("\(Fmt.resetMoment(r, now: now)) 重置 · \(Fmt.countdown(to: r, now: now))",
                   "Resets \(Fmt.resetMoment(r, now: now)) · \(Fmt.countdown(to: r, now: now))",
@@ -151,17 +153,17 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.getPendingNotificationRequests { pending in
             DispatchQueue.main.async {
                 guard self.resetGenerations[provider] == generation else { return }
-                let old = pending.map(\.identifier).filter { $0.hasPrefix(resetPrefix) || ($0.hasPrefix(Self.resetPrefix) && !$0.hasPrefix("reset|claude|") && !$0.hasPrefix("reset|codex|") && !$0.hasPrefix("reset|gemini|")) }
+                let old = pending.map(\.identifier).filter { $0.hasPrefix(resetPrefix) || ($0.hasPrefix(Self.resetPrefix) && !$0.hasPrefix("reset|claude|") && !$0.hasPrefix("reset|codex|") && !$0.hasPrefix("reset|gemini|") && !$0.hasPrefix("reset|gemini-")) }
                 center.removePendingNotificationRequests(withIdentifiers: old)
                 guard d.bool(forKey: Key.reset) else { return }
                 for item in limits where item.percent >= Self.lowThreshold {
                     guard let r = item.resetsAt, r.timeIntervalSince(now) > 0 else { continue }
-                    let title = item.title.hasPrefix(provider) ? item.title : "\(provider) · \(item.title)"
+                    let title = item.title.hasPrefix(displayName) ? item.title : "\(displayName) · \(item.title)"
                     let content = UNMutableNotificationContent()
                     content.title = L("\(title)：已恢复", "\(title): available again",
                                       ja: "\(title)：リセットされました", ko: "\(title): 다시 사용 가능")
-                    content.body = L("额度已重置，可以继续使用 \(provider) 了。", "Your limit has reset. You can use \(provider) again.",
-                                     ja: "上限がリセットされました。\(provider) を再び使えます。", ko: "한도가 재설정되었습니다. \(provider)를 다시 사용할 수 있습니다.")
+                    content.body = L("额度已重置，可以继续使用 \(displayName) 了。", "Your limit has reset. You can use \(displayName) again.",
+                                     ja: "上限がリセットされました。\(displayName) を再び使えます。", ko: "한도가 재설정되었습니다. \(displayName)를 다시 사용할 수 있습니다.")
                     content.sound = .default
                     let trigger = UNTimeIntervalNotificationTrigger(timeInterval: r.timeIntervalSince(now) + 5, repeats: false)
                     center.add(UNNotificationRequest(identifier: resetPrefix + item.kind + "|" + (item.scope ?? ""),

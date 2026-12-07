@@ -9,9 +9,8 @@ struct ContentView: View {
     @ObservedObject private var cloud = Cloud.shared
     @State private var tab: Tab
     @State private var showSettings: Bool
-    /// 整个面板的固定高度。高度若在面板打开后再变，macOS 会固定窗口底边，顶边就会离开状态栏出现空隙，
-    /// 默认留足三个来源的额度和今日汇总；小屏幕限制在可用高度内，溢出内容仍可滚动。
-    static let panelHeight: CGFloat = min(860, (NSScreen.main?.visibleFrame.height ?? 900) - 24)
+    /// 固定弹窗高度，让顶边贴住状态栏；内容超出时由内层滚动区域承载。
+    static let panelHeight: CGFloat = min(660, (NSScreen.main?.visibleFrame.height ?? 900) - 24)
 
     init(startInSettings: Bool = false, initialTab: Tab = .usage) {
         _showSettings = State(initialValue: startInSettings)
@@ -304,6 +303,7 @@ struct UsageTab: View {
             let claude = claudeUsage?.limits ?? []
             let codex = store.codexLimits(now: now)
             let gemini = store.geminiLimits(now: now)
+            let geminiAccounts = store.geminiAccountQuotas(now: now)
             if let advice = Advice.make(claude: claude, codex: codex, gemini: gemini, now: now) {
                 AdviceCard(advice: advice)
             }
@@ -343,9 +343,10 @@ struct UsageTab: View {
                     .font(Theme.caption).foregroundStyle(Theme.text2)
             }
 
-            if !gemini.isEmpty {
+            if !gemini.isEmpty || !geminiAccounts.isEmpty {
                 if !claude.isEmpty || !codex.isEmpty { Hairline() }
-                ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now, sharedFrom: store.sharedGemini)
+                ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now,
+                              sharedFrom: store.sharedGemini, accounts: geminiAccounts)
             } else if store.menuBarSource == .gemini {
                 Text(L("还没有 Gemini 额度记录。打开 Antigravity 后会自动更新。",
                        "No Gemini quota recorded yet. It updates when Antigravity is open.",
@@ -374,6 +375,7 @@ struct ProviderGroup: View {
     let now: Date
     /// 非 nil 表示额度来自另一台 Mac 上报的云端快照
     var sharedFrom: SharedQuota? = nil
+    var accounts: [GeminiAccountQuota] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -391,14 +393,36 @@ struct ProviderGroup: View {
                                 "Quota reported by \(sharedFrom.device_name ?? "Mac") (updated \(Fmt.time(sharedFrom.observedAt)))",
                                 ja: "\(sharedFrom.device_name ?? "Mac") が報告した使用枠（\(Fmt.time(sharedFrom.observedAt)) 更新）",
                                 ko: "\(sharedFrom.device_name ?? "Mac")에서 보고한 한도 (\(Fmt.time(sharedFrom.observedAt)) 업데이트)"))
-                } else {
+                } else if accounts.isEmpty {
                     Text(L("已用", "Used", ja: "使用済み", ko: "사용량"))
                         .font(.system(size: 10.5)).foregroundStyle(Theme.text2)
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(limits) { item in
-                    LimitRow(item: item, now: now)
+            if accounts.isEmpty {
+                QuotaRows(limits: limits, now: now, groupGeminiLimits: source == .gemini)
+            } else {
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
+                    if index > 0 { Hairline() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(account.name).font(Theme.bodyMedium).lineLimit(1).help(account.name)
+                            if let plan = account.plan, plan != self.plan {
+                                Text(plan).font(Theme.caption).foregroundStyle(Theme.text2)
+                            }
+                            Spacer(minLength: 4)
+                            if account.isCurrent {
+                                Text(L("当前登录", "Signed in", ja: "ログイン中", ko: "로그인 중"))
+                                    .font(Theme.caption).foregroundStyle(Theme.live)
+                            } else {
+                                Text(L("上次更新 \(Fmt.sessionTime(account.observedAt, now: now))",
+                                       "Last updated \(Fmt.sessionTime(account.observedAt, now: now))",
+                                       ja: "前回更新 \(Fmt.sessionTime(account.observedAt, now: now))",
+                                       ko: "마지막 업데이트 \(Fmt.sessionTime(account.observedAt, now: now))"))
+                                    .font(Theme.caption).foregroundStyle(Theme.text2)
+                            }
+                        }
+                        QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true, estimatedReset: !account.isCurrent)
+                    }
                 }
             }
         }
@@ -582,110 +606,156 @@ extension LimitItem {
     var shortLabel: String { Self.shortLabel(kind: kind, scope: scope) }
 }
 
-/// 标签和重置时间共用说明行，下一行把空间留给长进度条和额度数值。
+private struct QuotaRows: View {
+    let limits: [LimitItem]
+    let now: Date
+    let groupGeminiLimits: Bool
+    var estimatedReset = false
+    @State private var showModelLimits = false
+
+    var body: some View {
+        let session = limits.first { $0.kind == "session" }
+        let weekly = limits.first { $0.kind == "weekly_all" }
+        let modelLimits = groupGeminiLimits ? limits.filter { $0.scope == "Claude / GPT" } : []
+        let modelIDs = Set(modelLimits.map(\.id))
+        VStack(alignment: .leading, spacing: 5) {
+            if let session {
+                LimitRow(item: session, now: now, weekly: weekly, estimatedReset: estimatedReset)
+            } else if let weekly {
+                WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
+            ForEach(limits.filter { $0.id != session?.id && $0.id != weekly?.id && !modelIDs.contains($0.id) }) { item in
+                if item.kind.hasPrefix("weekly") {
+                    WeeklyQuota(item: item, now: now, estimatedReset: estimatedReset)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    LimitRow(item: item, now: now, estimatedReset: estimatedReset)
+                }
+            }
+
+            if !modelLimits.isEmpty {
+                DisclosureGroup(isExpanded: $showModelLimits) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(modelLimits) { item in
+                            if item.kind.hasPrefix("weekly") {
+                                WeeklyQuota(item: item, now: now, label: LimitItem.shortLabel(kind: "weekly_all", scope: nil),
+                                            estimatedReset: estimatedReset)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            } else {
+                                LimitRow(item: item, now: now,
+                                         label: item.kind.hasPrefix("session") ? LimitItem.shortLabel(kind: "session", scope: nil) : nil,
+                                         estimatedReset: estimatedReset)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text(L("Claude / GPT 限额", "Claude / GPT limits", ja: "Claude / GPT の使用枠", ko: "Claude / GPT 한도"))
+                        .font(Theme.caption).foregroundStyle(Theme.text2)
+                }
+            }
+        }
+    }
+}
+
+private struct WeeklyQuota: View {
+    let item: LimitItem
+    let now: Date
+    var label: String? = nil
+    var estimatedReset = false
+
+    var body: some View {
+        let isFull = item.percent >= 100
+        let reset = item.resetsAt.map { quotaResetLabel($0, now: now, estimated: estimatedReset) }
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(label ?? item.shortLabel).foregroundStyle(Theme.text2)
+                Text(item.percentText)
+                    .fontWeight(.semibold).monospacedDigit()
+                    .foregroundStyle(isFull ? Level(percent: item.percent, severity: item.severity).color : Theme.text)
+            }
+            if let reset = item.resetsAt {
+                Text(Fmt.countdown(to: reset, now: now)).foregroundStyle(Theme.text2)
+            }
+        }
+        .font(Theme.caption)
+        .accessibilityElement(children: .combine)
+        .help([item.detail ?? item.title, reset].compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+private func quotaResetLabel(_ reset: Date, now: Date, estimated: Bool) -> String {
+    let moment = Fmt.resetMoment(reset, now: now)
+    if estimated {
+        return L("\(moment) 预计重置", "Expected reset \(moment)", ja: "\(moment) リセット予定", ko: "\(moment) 재설정 예정")
+    }
+    return L("\(moment) 重置", "Resets \(moment)", ja: "\(moment) にリセット", ko: "\(moment) 재설정")
+}
+
 struct LimitRow: View {
     let item: LimitItem
     let now: Date
-    @State private var hovering = false
+    var weekly: LimitItem? = nil
+    var label: String? = nil
+    var estimatedReset = false
 
     private var level: Level { Level(percent: item.percent, severity: item.severity) }
 
-    /// 窗口里已经过去的时间比例，用来画进度条上的竖线。
     private var elapsed: Double? {
-        guard let r = item.resetsAt, let w = item.windowLength else { return nil }
-        return min(1, max(0, 1 - r.timeIntervalSince(now) / w))
-    }
-
-    private var rowHelp: String {
-        item.detail.map { "\(item.title)\n\($0)" } ?? item.title
+        guard let reset = item.resetsAt, let window = item.windowLength else { return nil }
+        return min(1, max(0, 1 - reset.timeIntervalSince(now) / window))
     }
 
     var body: some View {
+        let rowHelp = item.detail.map { "\(item.title)\n\($0)" } ?? item.title
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                HStack(spacing: 4) {
-                    Text(item.shortLabel)
-                        .font(Theme.bodyMedium)
-                        .lineLimit(1)
+            HStack(spacing: 7) {
+                HStack(spacing: 3) {
+                    Text(label ?? item.shortLabel).font(Theme.bodyMedium).lineLimit(1)
                     if item.detail != nil {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(hovering ? Theme.text : Theme.text2.opacity(0.65))
+                        Image(systemName: "info.circle").font(.system(size: 9.5)).foregroundStyle(Theme.text2)
                     }
                 }
                 .layoutPriority(1)
                 .help(rowHelp)
-                Spacer(minLength: 4)
-                if let r = item.resetsAt {
-                    resetLine(r)
-                        .foregroundStyle(Theme.text2)
-                        .font(.system(size: 10.5))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(resetLine(r))
-                }
-            }
-            HStack(spacing: 10) {
-                // 竖线 = 时间已过多少
                 UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.color, height: 7)
-                    .help([item.detail, elapsedText].compactMap { $0 }.joined(separator: "\n"))
+                    .frame(minWidth: 24)
+                    .help(elapsed.map { value in
+                        let percent = Int((value * 100).rounded())
+                        return L("竖线：时间已过 \(percent)%", "Marker: \(percent)% of window elapsed",
+                                 ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
+                    } ?? rowHelp)
                 Text(item.percentText)
-                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
                     .foregroundStyle(level == .normal ? Theme.text : level.color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(width: 56, alignment: .trailing)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(width: 51, alignment: .trailing)
                     .help(item.isEstimated
                           ? L("根据本机新增 token 估算，下次接口刷新时校正。",
                               "Estimated from new local tokens. Corrected at the next quota refresh.",
-                              ja: "ローカルの新規トークンから推定。次の API 更新時に補正します。",
+                              ja: "ローカルの新規トークンから推定。次の更新で補正されます。",
                               ko: "새 로컬 토큰으로 추정합니다. 다음 한도 새로 고침 시 보정됩니다.")
                           : rowHelp)
             }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 6).fill(hovering && item.detail != nil ? Theme.hover : .clear))
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .overlay(alignment: .topLeading) {
-            if hovering, let detail = item.detail {
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: 320, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Theme.group))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.divider, lineWidth: 0.75))
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-                    .alignmentGuide(.top) { $0[.bottom] + 4 }
-                    .allowsHitTesting(false)
+
+            if item.resetsAt != nil || weekly != nil {
+                HStack(alignment: .top, spacing: 8) {
+                    if let reset = item.resetsAt {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(Fmt.countdown(to: reset, now: now)).font(Theme.caption.weight(.semibold))
+                            if reset > now {
+                                Text(quotaResetLabel(reset, now: now, estimated: estimatedReset))
+                                    .font(Theme.caption).foregroundStyle(Theme.text2)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    if let weekly { WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset) }
+                }
             }
-        }
-        .padding(.horizontal, -6)
-        .padding(.vertical, -3)
-        .zIndex(hovering ? 10 : 0)
-    }
-
-    private func resetLine(_ r: Date) -> Text {
-        if r <= now { return Text(Fmt.countdown(to: r, now: now)) }
-        let moment = Text(Fmt.resetMoment(r, now: now))
-        var line: Text
-        switch Lang.current {
-        case .zh, .zhHant: line = moment + Text(zhText(" 重置"))
-        case .en: line = Text("Resets ") + moment
-        case .ja: line = moment + Text(" にリセット")
-        case .ko: line = moment + Text(" 재설정")
-        }
-        return line
-    }
-
-    private var elapsedText: String? {
-        elapsed.map { e in
-            let p = Int((e * 100).rounded())
-            return L("竖线：时间已过 \(p)%", "Marker: \(p)% of window elapsed", ja: "縦線：経過 \(p)%", ko: "세로선: \(p)% 경과")
         }
     }
 }

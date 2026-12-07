@@ -3,6 +3,35 @@ import XCTest
 @testable import Quotlet
 
 final class GeminiTests: XCTestCase {
+    func testGoogleAccountIdentityUsesNormalizedEmailAndDisplaysOnlyPrefix() throws {
+        let account = try XCTUnwrap(GeminiAccount(userStatus: ["userStatus": ["email": " Demo.Primary@Gmail.com "]]))
+        XCTAssertEqual(account.name, "demo.primary")
+        XCTAssertEqual(account.key.count, 64)
+        XCTAssertEqual(account, GeminiAccount(userStatus: ["userStatus": ["email": "demo.primary@gmail.com"]]))
+        XCTAssertNotEqual(account.key, GeminiAccount(userStatus: ["userStatus": ["email": "demo.primary@example.com"]])?.key)
+        XCTAssertNil(GeminiAccount(userStatus: ["userStatus": ["email": "unknown"]]))
+    }
+
+    func testAccountCacheRetainsBothSnapshotsAndNeverAssignsAnonymousReadingsToAnAccount() throws {
+        let primary = GeminiAccount(key: "primary", name: "demo.primary")
+        let secondary = GeminiAccount(key: "secondary", name: "demo.secondary")
+        let now = Date(timeIntervalSince1970: 10_000)
+        let legacy = try XCTUnwrap(GeminiCache.decodeAccounts(["plan": "Pro", "buckets": [], "observedAt": 9000]).first)
+        XCTAssertNil(legacy.account)
+        let first = GeminiLimits(plan: "Pro", buckets: [], observedAt: now, account: primary)
+        let second = GeminiLimits(plan: "Pro", buckets: [], observedAt: now.addingTimeInterval(60), account: secondary)
+        var stored = GeminiCache.replacing(first, in: [legacy])
+        stored = GeminiCache.replacing(second, in: stored)
+        let olderRead = GeminiLimits(plan: "Unknown", buckets: [], observedAt: legacy.observedAt, account: primary)
+        stored = GeminiCache.replacing(olderRead, in: stored)
+        stored = GeminiCache.replacing(legacy, in: stored)
+        XCTAssertEqual(stored.compactMap(\.account), [secondary, primary])
+        let switched = GeminiQuotaRead(accounts: stored, activeKey: primary.key)
+        XCTAssertEqual(switched.primary?.account, primary)
+        XCTAssertEqual(switched.primary?.plan, "Pro")
+        XCTAssertNil(GeminiQuotaRead(accounts: stored, activeKey: "new-account").primary)
+    }
+
     func testCLIOnlyInstallationAndSessionsWithoutIDEOrQuota() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("agy-only-\(UUID().uuidString)")
         let bin = root.appendingPathComponent(".local/bin")

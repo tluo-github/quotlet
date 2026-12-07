@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SQLite3
 
@@ -10,6 +11,37 @@ import SQLite3
 //    结合各自的 conversation_summaries.db 提取标题与工作区项目名。
 
 // MARK: - 数据模型
+
+struct GeminiAccount: Equatable {
+    let key: String
+    let name: String
+
+    init(key: String, name: String) {
+        self.key = key
+        self.name = name
+    }
+
+    init?(userStatus root: [String: Any]?) {
+        guard let status = root?["userStatus"] as? [String: Any],
+              let address = status["email"] as? String else { return nil }
+        let email = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
+              !email.contains(where: \.isWhitespace) else { return nil }
+        let key = SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
+        self.init(key: key, name: String(parts[0]))
+    }
+}
+
+struct GeminiQuotaRead {
+    var accounts: [GeminiLimits] = []
+    var activeKey: String? = nil
+
+    var primary: GeminiLimits? {
+        guard let activeKey else { return accounts.first }
+        return accounts.first { $0.account?.key == activeKey }
+    }
+}
 
 struct GeminiLimits {
     struct Bucket: Hashable {
@@ -36,11 +68,12 @@ struct GeminiLimits {
     let plan: String?
     let buckets: [Bucket]
     let observedAt: Date
+    var account: GeminiAccount? = nil
 
     /// 转换为统一的 LimitItem。
     /// Antigravity 返回的是 remainingFraction（剩余比例 0.0~1.0），
     /// Quotlet 界面展示的是已用百分比（0%~100%）。
-    func limitItems(now: Date) -> [LimitItem] {
+    func limitItems(now: Date, preserveObserved: Bool = false) -> [LimitItem] {
         let ordered = buckets.sorted { a, b in
             let ga = Self.groupOrder(a)
             let gb = Self.groupOrder(b)
@@ -54,7 +87,7 @@ struct GeminiLimits {
             let rawUsed = max(0, min(100, (1.0 - b.remainingFraction) * 100.0))
             // 四舍五入到 1 位小数，避免 0.9999 显示成 0.0%
             let usedPercent = (rawUsed * 10).rounded() / 10
-            let expired = b.resetTime.map { $0 <= now } ?? false
+            let expired = !preserveObserved && (b.resetTime.map { $0 <= now } ?? false)
             let win = b.window.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let primary = Self.isPrimaryGemini(b)
             let scope = primary ? nil : Self.scopeName(for: b)
@@ -192,7 +225,23 @@ enum GeminiCache {
         return dir.appendingPathComponent("gemini-usage.json")
     }
 
-    static func save(_ limits: GeminiLimits) {
+    static func replacing(_ limits: GeminiLimits, in previous: [GeminiLimits]) -> [GeminiLimits] {
+        let key = limits.account?.key
+        if let existing = previous.first(where: { $0.account?.key == key }), existing.observedAt > limits.observedAt {
+            return previous
+        }
+        // 未识别的旧缓存不能与已识别账号合并或覆盖。
+        if key == nil, previous.contains(where: { $0.account != nil }) { return previous }
+        return ([limits] + previous.filter { $0.account != nil && $0.account?.key != key })
+            .sorted { $0.observedAt > $1.observedAt }
+    }
+
+    static func save(_ accounts: [GeminiLimits]) {
+        let data = try? JSONSerialization.data(withJSONObject: ["accounts": accounts.map(encode)])
+        if let data { try? data.write(to: url, options: .atomic) }
+    }
+
+    private static func encode(_ limits: GeminiLimits) -> [String: Any] {
         var bucketsData: [[String: Any]] = []
         for b in limits.buckets {
             var item: [String: Any] = [
@@ -213,15 +262,26 @@ enum GeminiCache {
             "buckets": bucketsData
         ]
         if let plan = limits.plan { dict["plan"] = plan }
-        if let data = try? JSONSerialization.data(withJSONObject: dict) {
-            try? data.write(to: url)
+        if let account = limits.account {
+            dict["accountKey"] = account.key
+            dict["accountName"] = account.name
         }
+        return dict
     }
 
-    static func load() -> (GeminiLimits, Date)? {
+    static func load() -> [GeminiLimits] {
         guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let bucketsRaw = dict["buckets"] as? [[String: Any]] else { return nil }
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return decodeAccounts(dict)
+    }
+
+    static func decodeAccounts(_ dict: [String: Any]) -> [GeminiLimits] {
+        let accounts = (dict["accounts"] as? [[String: Any]] ?? [dict]).compactMap(decode)
+        return accounts.sorted { $0.observedAt > $1.observedAt }
+    }
+
+    private static func decode(_ dict: [String: Any]) -> GeminiLimits? {
+        guard let bucketsRaw = dict["buckets"] as? [[String: Any]] else { return nil }
         var buckets: [GeminiLimits.Bucket] = []
         for r in bucketsRaw {
             guard let id = r["id"] as? String,
@@ -237,8 +297,13 @@ enum GeminiCache {
         }
         let plan = (dict["plan"] as? String).flatMap { $0.isEmpty || $0 == "Google" ? nil : $0 }
         let ts = (dict["observedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? Date()
-        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? ts
-        return (GeminiLimits(plan: plan, buckets: buckets, observedAt: ts), mtime)
+        let account: GeminiAccount?
+        if let key = dict["accountKey"] as? String, let name = dict["accountName"] as? String {
+            account = GeminiAccount(key: key, name: name)
+        } else {
+            account = nil
+        }
+        return GeminiLimits(plan: plan, buckets: buckets, observedAt: ts, account: account)
     }
 }
 
@@ -268,7 +333,7 @@ enum GeminiAPI {
 
     private static let lock = NSLock()
     private static var lastFetchAt = Date.distantPast
-    private static var lastFetchedLimits: GeminiLimits?
+    private static var lastRead: GeminiQuotaRead?
     private static let minFetchInterval: TimeInterval = 15
 
     static func activeHub(in home: URL = GeminiLogs.home) -> HubInfo? {
@@ -344,38 +409,45 @@ enum GeminiAPI {
     }
 
     /// 向本地 language_server 查询配额快照和套餐信息（节流，避免高频日志写入时反复请求）。
-    static func fetchQuota(force: Bool = false) async -> GeminiLimits? {
-        if !force {
-            let recent: GeminiLimits? = lock.withLock {
-                guard let cached = lastFetchedLimits,
-                      Date().timeIntervalSince(lastFetchAt) < minFetchInterval else { return nil }
-                return cached
-            }
-            if let recent { return recent }
+    static func fetchQuota(force: Bool = false) async -> GeminiQuotaRead {
+        if !force, let recent = lock.withLock({
+            Date().timeIntervalSince(lastFetchAt) < minFetchInterval ? lastRead : nil
+        }) {
+            return recent
         }
-        guard let hub = activeHub() else {
-            return GeminiCache.load()?.0
-        }
+        let startedAt = Date()
+        guard let hub = activeHub() else { return finishRead(startedAt: startedAt) }
 
+        // 避免在账号切换期间把旧登录的额度归到新账号。
+        let before = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
         async let quotaRoot = callRPC(hub: hub, method: "RetrieveUserQuotaSummary")
         async let tierRoot = callRPC(hub: hub, method: "GetLoadCodeAssist")
         let (quota, tier) = await (quotaRoot, tierRoot)
+        let after = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
+        guard before == after else { return finishRead(startedAt: startedAt) }
 
-        if let quota {
-            let buckets = parseQuotaBuckets(from: quota)
+        let buckets = quota.map(parseQuotaBuckets) ?? []
+        let plan = tier.flatMap(GeminiLimits.parsePlan)
+        return finishRead(startedAt: startedAt, account: after, buckets: buckets, plan: plan)
+    }
+
+    private static func finishRead(startedAt: Date, account: GeminiAccount? = nil,
+                                   buckets: [GeminiLimits.Bucket] = [], plan: String? = nil) -> GeminiQuotaRead {
+        lock.withLock {
+            if startedAt < lastFetchAt, let lastRead { return lastRead }
+            var accounts = lastRead?.accounts ?? GeminiCache.load()
             if !buckets.isEmpty {
-                let plan = tier.flatMap { GeminiLimits.parsePlan(fromLoadCodeAssist: $0) }
-                    ?? GeminiCache.load()?.0.plan
-                let limits = GeminiLimits(plan: plan, buckets: buckets, observedAt: Date())
-                GeminiCache.save(limits)
-                lock.withLock {
-                    lastFetchedLimits = limits
-                    lastFetchAt = limits.observedAt
-                }
-                return limits
+                let previousPlan = accounts.first { $0.account?.key == account?.key }?.plan
+                let limits = GeminiLimits(plan: plan ?? previousPlan, buckets: buckets,
+                                          observedAt: Date(), account: account)
+                accounts = GeminiCache.replacing(limits, in: accounts)
+                GeminiCache.save(accounts)
             }
+            let read = GeminiQuotaRead(accounts: accounts, activeKey: account?.key)
+            lastRead = read
+            lastFetchAt = startedAt
+            return read
         }
-        return GeminiCache.load()?.0
     }
 }
 
