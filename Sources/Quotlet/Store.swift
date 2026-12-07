@@ -10,6 +10,8 @@ struct GeminiAccountQuota: Identifiable {
     let observedAt: Date
     let limits: [LimitItem]
     let isCurrent: Bool
+    /// 非 nil 表示该账号额度来自其他 Mac / Windows 上报的云端快照
+    var sharedDeviceName: String? = nil
 }
 
 @MainActor
@@ -309,39 +311,45 @@ final class Store: ObservableObject {
     func geminiAccountQuotas(now: Date) -> [GeminiAccountQuota] {
         let quota = local?.geminiQuota ?? GeminiQuotaRead()
         let localAccounts = quota.accounts.filter { $0.account != nil }
+        let remoteKeys = SharedCloud.shared.geminiAccountKeys
         // 桌面端 hub 未运行但 `agy usage --json` 拿到更新的实时额度时：
-        // - 单账号/无缓存场景直接返回空，让主面板按当前实时额度展示（不继续停留在多日前的桌面端旧缓存）
-        // - 多账号场景把 CLI 实时额度置顶为当前登录项
+        // - 单账号且无其他机器账号时直接返回空，让主面板按当前实时额度展示
+        // - 多账号（含跨设备远端账号）场景把 CLI 实时额度置顶为当前登录项，并保留其余本机与远端账号
         if quota.activeKey == nil, let cli = quota.cliLimits {
             let latestAccountAt = localAccounts.first?.observedAt ?? .distantPast
             if cli.observedAt >= latestAccountAt {
-                if localAccounts.count <= 1 { return [] }
+                var extraKeys = Set(localAccounts.compactMap { $0.account?.key })
+                extraKeys.formUnion(remoteKeys)
+                if extraKeys.count <= 1 && remoteKeys.isEmpty { return [] }
                 let cliRow = GeminiAccountQuota(id: "agy-cli", name: "Antigravity CLI", plan: cli.planTitle,
                                                 observedAt: cli.observedAt, limits: cli.limitItems(now: now), isCurrent: true)
-                let cachedRows = localAccounts.compactMap { cached -> GeminiAccountQuota? in
-                    guard let name = cached.account?.name, let key = cached.account?.key else { return nil }
-                    return GeminiAccountQuota(id: key, name: name, plan: cached.planTitle, observedAt: cached.observedAt,
-                                              limits: cached.limitItems(now: now, preserveObserved: true), isCurrent: false)
-                }
-                return [cliRow] + cachedRows
+                let otherRows = resolveGeminiAccountRows(keys: extraKeys, localAccounts: localAccounts, activeKey: nil, now: now)
+                return [cliRow] + otherRows
             }
         }
         var keys = Set(localAccounts.compactMap { $0.account?.key })
         if let activeKey = quota.activeKey { keys.insert(activeKey) }
-        if keys.isEmpty, local?.geminiLimits == nil { keys = SharedCloud.shared.geminiAccountKeys }
+        // 始终合并其他机器（另一台 Mac / Windows）上报的 Google 账号，任意设备都能看到全部账号额度
+        keys.formUnion(remoteKeys)
+        return resolveGeminiAccountRows(keys: keys, localAccounts: localAccounts, activeKey: quota.activeKey, now: now)
+    }
 
-        return keys.compactMap { key -> GeminiAccountQuota? in
+    private func resolveGeminiAccountRows(keys: Set<String>, localAccounts: [GeminiLimits], activeKey: String?, now: Date) -> [GeminiAccountQuota] {
+        keys.compactMap { key -> GeminiAccountQuota? in
             let cached = localAccounts.first { $0.account?.key == key }
-            let current = key == quota.activeKey
+            let current = key == activeKey
             let shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
                                                  localLimits: cached?.limitItems(now: now) ?? [], now: now)
-            if let shared, let name = cached?.account?.name ?? shared.account_name {
+            if let shared, let name = cached?.account?.name ?? shared.account_name ?? Optional(String(key.prefix(8))) {
                 return GeminiAccountQuota(id: key, name: name, plan: shared.plan, observedAt: shared.observedAt,
-                                          limits: shared.limitItems(now: now, preserveObserved: !current), isCurrent: current)
+                                          limits: shared.limitItems(now: now, preserveObserved: !current),
+                                          isCurrent: current,
+                                          sharedDeviceName: shared.device_name ?? "Mac")
             }
             guard let cached, let name = cached.account?.name else { return nil }
             return GeminiAccountQuota(id: key, name: name, plan: cached.planTitle, observedAt: cached.observedAt,
-                                      limits: cached.limitItems(now: now, preserveObserved: !current), isCurrent: current)
+                                      limits: cached.limitItems(now: now, preserveObserved: !current),
+                                      isCurrent: current)
         }.sorted {
             if $0.isCurrent != $1.isCurrent { return $0.isCurrent }
             if $0.observedAt != $1.observedAt { return $0.observedAt > $1.observedAt }

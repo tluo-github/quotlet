@@ -130,4 +130,45 @@ final class ThroughputTests: XCTestCase {
         try (lines.joined(separator: "\n") + "\n" + end + "\n").write(to: file, atomically: true, encoding: .utf8)
         XCTAssertEqual(CodexLogs.parse(url: file).activity?.phase, .idle)
     }
+
+    func testRemoteDevicesAddLiveSpeedAndCurveSamples() {
+        let now = Date(timeIntervalSince1970: 1_796_640_000)
+        let localMsg = MessageUsage(ts: now.addingTimeInterval(-1), model: "claude-opus-5-5",
+                                    tokens: TokenCount(output: 400), project: "quotlet", source: .claude, duration: 4, isFinal: true)
+        let snapshot = LocalSnapshot(sessions: [], messages: [localMsg])
+        let remoteWin = SharedThroughput(
+            device_id: "win-1",
+            device_name: "Windows PC",
+            device_kind: "windows",
+            updated_at: now.timeIntervalSince1970 * 1000,
+            total_speed: 160,
+            generating: 1,
+            tools: 0,
+            by_source: ["gemini": 160],
+            samples: [[(now.timeIntervalSince1970 - 2) * 1000, 120, 40]]
+        )
+        let staleRemote = SharedThroughput(
+            device_id: "mac-old",
+            device_name: "Old Mac",
+            device_kind: "mac",
+            updated_at: (now.timeIntervalSince1970 - 60) * 1000,
+            total_speed: 500,
+            generating: 1,
+            tools: 0,
+            by_source: ["codex": 500],
+            samples: []
+        )
+
+        let combined = Throughput(snapshot: snapshot, now: now, remote: [remoteWin, staleRemote])
+        XCTAssertEqual(combined.currentSpeed, 260, accuracy: 0.01) // local 100 + remote 160; stale ignored
+        XCTAssertEqual(combined.generating, 1)
+        XCTAssertEqual(combined.readings.first { $0.source == .claude }!.speed, 100, accuracy: 0.01)
+        XCTAssertEqual(combined.readings.first { $0.source == .gemini }!.speed, 160, accuracy: 0.01)
+        XCTAssertTrue(combined.readings.first { $0.source == .gemini }!.detected)
+
+        let pts = combined.points(seconds: 10)
+        XCTAssertTrue(pts.contains { $0.measured >= 220 && $0.estimated >= 40 })
+        let wire = Throughput(snapshot: snapshot, now: now).wireSamples(windowSeconds: 10)
+        XCTAssertFalse(wire.isEmpty)
+    }
 }

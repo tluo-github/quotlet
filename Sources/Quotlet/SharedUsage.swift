@@ -59,15 +59,46 @@ struct SharedToday: Decodable {
 
 struct SharedDevice: Decodable, Identifiable {
     let id: String
+    let kind: String?
     let name: String
     let online: Bool?
 }
 
+struct SharedThroughput: Decodable, Identifiable {
+    let device_id: String
+    let device_name: String?
+    let device_kind: String?
+    let updated_at: Double
+    let total_speed: Double
+    let generating: Int?
+    let tools: Int?
+    let by_source: [String: Double]?
+    let samples: [[Double]]?
+
+    var id: String { device_id }
+    var updatedAt: Date { Date(timeIntervalSince1970: updated_at / 1000) }
+    var displayName: String { device_name ?? (device_kind == "windows" ? "Windows" : "Mac") }
+
+    func isLive(at now: Date) -> Bool {
+        let age = now.timeIntervalSince(updatedAt)
+        return age >= -15 && age <= 25
+    }
+
+    func sourceSpeed(_ source: Source) -> Double {
+        by_source?[source.rawValue] ?? 0
+    }
+}
+
+struct SharedThroughputResponse: Decodable {
+    let throughput: [SharedThroughput]
+}
+
 struct SharedOverview: Decodable {
-    /// 每台 Mac 每个来源一行；用全部行而不是 shared_usage，这样本机那行最新时仍能拿到其他 Mac 的数据
+    /// 每台桌面端每个来源一行；用全部行而不是 shared_usage，这样本机那行最新时仍能拿到其他设备的数据
     let usage: [SharedQuota]
     let today: SharedToday?
     let devices: [SharedDevice]
+    let throughput: [SharedThroughput]?
 }
 
 enum SharedQuotaResolver {
@@ -136,21 +167,29 @@ final class SharedCloud: ObservableObject {
 
     @Published private(set) var quotas: [SharedQuota] = []
     @Published private(set) var today: SharedToday?
+    @Published private(set) var devices: [SharedDevice] = []
+    @Published private(set) var throughputs: [SharedThroughput] = []
     @Published private(set) var macCount = 0
 
     private var timer: Timer?
     private var fetching = false
+    private var fetchingThroughput = false
     private var lastFetch = Date.distantPast
+    private var lastThroughputFetch = Date.distantPast
     private var userWatch: AnyCancellable?
     private static let interval: TimeInterval = 120
+    private static let throughputInterval: TimeInterval = 4
 
     private init() {
         userWatch = Cloud.shared.$user.map { $0?.id }.removeDuplicates().sink { [weak self] _ in
             Task { @MainActor in
                 self?.quotas = []
                 self?.today = nil
+                self?.devices = []
+                self?.throughputs = []
                 self?.macCount = 0
                 self?.lastFetch = .distantPast
+                self?.lastThroughputFetch = .distantPast
                 self?.refresh()
             }
         }
@@ -159,14 +198,25 @@ final class SharedCloud: ObservableObject {
         }
     }
 
-    /// 跨设备合并只在多台 Mac 时有意义
+    /// 跨设备合并只在多台桌面设备（Mac / Windows）时有意义
     var hasOtherMacs: Bool { macCount > 1 }
+    var hasWindows: Bool { devices.contains { $0.kind == "windows" } }
+
+    var remoteThroughputs: [SharedThroughput] {
+        guard CloudSync.shared.isActive else { return [] }
+        let selfId = Cloud.shared.deviceId
+        return throughputs.filter { $0.device_id != selfId }
+    }
 
     var geminiAccountKeys: Set<String> {
         guard CloudSync.shared.isActive else { return [] }
         return Set(quotas.compactMap { quota in
-            quota.provider == "gemini" && quota.account_name != nil && quota.device_id != Cloud.shared.deviceId
-                ? quota.account_key : nil
+            guard quota.provider == "gemini",
+                  !quota.limits.isEmpty,
+                  quota.device_id != Cloud.shared.deviceId,
+                  let key = quota.account_key,
+                  key != "default" else { return nil }
+            return key
         })
     }
 
@@ -197,7 +247,24 @@ final class SharedCloud: ObservableObject {
                   let o = try? JSONDecoder().decode(SharedOverview.self, from: data) else { return }
             quotas = o.usage
             today = o.today
+            devices = o.devices
+            if let tp = o.throughput { throughputs = tp }
             macCount = o.devices.count
+        }
+    }
+
+    /// 多机实时速度轻量轮询（默认 4 秒节流，仅在展开速度模块或面板活跃时触发）。
+    func refreshThroughput(force: Bool = false) {
+        guard CloudSync.shared.isActive, hasOtherMacs, let token = Cloud.shared.token, !fetchingThroughput else { return }
+        if !force && Date().timeIntervalSince(lastThroughputFetch) < Self.throughputInterval - 0.3 { return }
+        fetchingThroughput = true
+        lastThroughputFetch = Date()
+        Task {
+            defer { fetchingThroughput = false }
+            guard let (data, status) = try? await Cloud.request("GET", "/api/throughput", token: token),
+                  status == 200,
+                  let res = try? JSONDecoder().decode(SharedThroughputResponse.self, from: data) else { return }
+            throughputs = res.throughput
         }
     }
 

@@ -51,17 +51,23 @@ struct Throughput {
     let detectedSources: Set<Source>
     let intervals: [Interval]
     let activities: [LiveActivity]
+    let remote: [SharedThroughput]
     let now: Date
 
-    init(snapshot: LocalSnapshot, now: Date) {
+    init(snapshot: LocalSnapshot, now: Date, remote: [SharedThroughput] = []) {
         self.now = now
-        detectedSources = Set(Source.allCases.filter { source in
+        self.remote = remote
+        var sources = Set(Source.allCases.filter { source in
             switch source {
             case .claude: return snapshot.hasClaude
             case .codex: return snapshot.hasCodex
             case .gemini: return snapshot.hasGemini
             }
         }).union(snapshot.liveActivities.map(\.source))
+        for r in remote where r.isLive(at: now) {
+            for s in Source.allCases where r.sourceSpeed(s) > 0 { sources.insert(s) }
+        }
+        detectedSources = sources
         intervals = snapshot.messages.reversed().prefix { $0.ts >= now.addingTimeInterval(-1200) }.compactMap { message in
             guard message.ts <= now, message.ts >= now.addingTimeInterval(-1200),
                   message.isFinal, let duration = message.duration,
@@ -73,25 +79,36 @@ struct Throughput {
         activities = snapshot.liveActivities.filter { $0.isFresh(at: now) && $0.phase != .idle }
     }
 
-    var generating: Int { activities.filter { $0.phase == .generating }.count }
-    var tools: Int { activities.filter { $0.phase == .tools }.count }
+    var liveRemote: [SharedThroughput] { remote.filter { $0.isLive(at: now) && ($0.total_speed > 0 || ($0.generating ?? 0) > 0) } }
+    var remoteCurrentSpeed: Double { liveRemote.reduce(0) { $0 + $1.total_speed } }
+    var generating: Int {
+        activities.filter { $0.phase == .generating }.count
+            + liveRemote.reduce(0) { $0 + ($1.generating ?? 0) }
+    }
+    var tools: Int {
+        activities.filter { $0.phase == .tools }.count
+            + liveRemote.reduce(0) { $0 + ($1.tools ?? 0) }
+    }
     var estimatedSpeed: Double { activities.reduce(0) { $0 + estimate(for: $1) } }
     func measuredSpeed(at date: Date) -> Double {
         intervals.filter { $0.start < date && $0.end >= date }.reduce(0) { $0 + $1.speed }
     }
 
-    /// 总数与明细使用同一时刻：正在生成时取现在，否则短暂保留最近完成时的并发读数。
+    /// 总数与明细使用同一时刻：正在生成时取现在，否则短暂保留最近完成时的并发读数，并叠加远端在线机器速度。
     var readings: [Reading] {
+        let localGenerating = activities.filter { $0.phase == .generating }.count
         let latest = intervals.filter { (0..<5).contains(now.timeIntervalSince($0.end)) }.max { $0.end < $1.end }
-        let displayTime = generating > 0 ? now : (latest?.end ?? now)
+        let displayTime = localGenerating > 0 ? now : (latest?.end ?? now)
+        let activeRemote = liveRemote
         return Source.allCases.map { source in
             let running = activities.filter { $0.source == source && $0.phase == .generating }
             let measured = intervals.filter { $0.source == source && $0.start < displayTime && $0.end >= displayTime }
-            let value = measured.reduce(0) { $0 + $1.speed } + running.reduce(0) { $0 + estimate(for: $1) }
+            let remoteSpeed = activeRemote.reduce(0) { $0 + $1.sourceSpeed(source) }
+            let value = measured.reduce(0) { $0 + $1.speed } + running.reduce(0) { $0 + estimate(for: $1) } + remoteSpeed
             return Reading(source: source, detected: detectedSources.contains(source), speed: value,
                            generating: running.count,
                            tools: activities.filter { $0.source == source && $0.phase == .tools }.count,
-                           hasRecentResponse: !measured.isEmpty,
+                           hasRecentResponse: !measured.isEmpty || remoteSpeed > 0,
                            isPartial: running.contains { estimate(for: $0) == 0 })
         }
     }
@@ -131,6 +148,43 @@ struct Throughput {
                 if overlap > 0 { points[index].estimated += speed * min(1, overlap) }
             }
         }
+        // 叠加远端机器按 2 秒桶上报的实测 / 估算曲线样本
+        for device in remote {
+            guard let samples = device.samples, !samples.isEmpty else { continue }
+            var bucketMap: [Int: (measured: Double, estimated: Double)] = [:]
+            for s in samples where s.count >= 2 {
+                let sec = Int((s[0] / 1000).rounded())
+                let m = max(0, s[1])
+                let e = s.count >= 3 ? max(0, s[2]) : 0
+                let bucket = sec - (sec % 2)
+                let cur = bucketMap[bucket] ?? (0, 0)
+                bucketMap[bucket] = (max(cur.measured, m), max(cur.estimated, e))
+            }
+            for index in points.indices {
+                let sec = Int(points[index].date.timeIntervalSince1970.rounded())
+                let bucket = sec - (sec % 2)
+                if let add = bucketMap[bucket] {
+                    points[index].measured += add.measured
+                    points[index].estimated += add.estimated
+                }
+            }
+        }
         return points
+    }
+
+    /// 导出 2 秒分桶的非零采样，供云端多机曲线叠加使用（最多 150 个点，空闲返回空数组）。
+    func wireSamples(windowSeconds: Int = 300) -> [[Double]] {
+        let pts = points(seconds: windowSeconds)
+        var byBucket: [Int: (measured: Double, estimated: Double)] = [:]
+        for p in pts where p.total > 0.05 {
+            let sec = Int(p.date.timeIntervalSince1970.rounded())
+            let bucket = sec - (sec % 2)
+            let cur = byBucket[bucket] ?? (0, 0)
+            byBucket[bucket] = (max(cur.measured, p.measured), max(cur.estimated, p.estimated))
+        }
+        return byBucket.keys.sorted().suffix(150).map { bucket in
+            let v = byBucket[bucket]!
+            return [Double(bucket) * 1000, (v.measured * 10).rounded() / 10, (v.estimated * 10).rounded() / 10]
+        }
     }
 }

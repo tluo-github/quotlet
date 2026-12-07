@@ -583,6 +583,14 @@ struct ProviderGroup: View {
                             if account.isCurrent {
                                 Circle().fill(Theme.live).frame(width: 5, height: 5)
                                     .help(L("当前登录", "Signed in", ja: "ログイン中", ko: "로그인 중"))
+                            } else if let remoteDev = account.sharedDeviceName {
+                                Image(systemName: "icloud")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(Theme.text2)
+                                    .help(L("来自 \(remoteDev) 上报（\(Fmt.time(account.observedAt)) 更新）",
+                                            "Reported by \(remoteDev) (updated \(Fmt.time(account.observedAt)))",
+                                            ja: "\(remoteDev) が報告（\(Fmt.time(account.observedAt)) 更新）",
+                                            ko: "\(remoteDev)에서 보고 (\(Fmt.time(account.observedAt)) 업데이트)"))
                             }
                             Spacer(minLength: 4)
                             if let accSession {
@@ -685,8 +693,11 @@ struct TodayBlock: View {
                 Hairline()
                 HStack(spacing: 4) {
                     Image(systemName: "icloud")
-                    Text(L("全部 \(SharedCloud.shared.macCount) 台 Mac", "All \(SharedCloud.shared.macCount) Macs",
-                           ja: "全 \(SharedCloud.shared.macCount) 台の Mac", ko: "Mac \(SharedCloud.shared.macCount)대 전체"))
+                    Text(SharedCloud.shared.hasWindows
+                         ? L("全部 \(SharedCloud.shared.macCount) 台设备", "All \(SharedCloud.shared.macCount) devices",
+                             ja: "全 \(SharedCloud.shared.macCount) 台のデバイス", ko: "기기 \(SharedCloud.shared.macCount)대 전체")
+                         : L("全部 \(SharedCloud.shared.macCount) 台 Mac", "All \(SharedCloud.shared.macCount) Macs",
+                             ja: "全 \(SharedCloud.shared.macCount) 台の Mac", ko: "Mac \(SharedCloud.shared.macCount)대 전체"))
                     Spacer(minLength: 4)
                     Text(L("输出", "Output", ja: "出力", ko: "출력") + " " + Fmt.tokens(all.tokens.output))
                     Text("·")

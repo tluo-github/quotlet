@@ -6,8 +6,10 @@ struct ThroughputView: View {
     let snapshot: LocalSnapshot
     var isLoading = false
     var now: Date = Date()
+    @ObservedObject private var shared = SharedCloud.shared
     @State private var expanded = false
     @AppStorage("throughputSeconds") private var seconds = 300
+    @AppStorage("throughputIncludeRemote") private var includeRemote = true
     @State private var selected: Date?
     @State private var hoveredFraction: Double? = Snapshot.throughputCursorFraction
     @State private var hoveringHeader = false
@@ -37,7 +39,11 @@ struct ThroughputView: View {
     }
 
     private func content(at date: Date, showChart: Bool) -> some View {
-        let speed = Throughput(snapshot: snapshot, now: date)
+        let useRemote = includeRemote && shared.hasOtherMacs
+        if showChart && useRemote {
+            shared.refreshThroughput()
+        }
+        let speed = Throughput(snapshot: snapshot, now: date, remote: useRemote ? shared.remoteThroughputs : [])
         let readings = speed.readings
         let recent = readings.contains(where: \.hasRecentResponse)
         let current = readings.reduce(0) { $0 + $1.speed }
@@ -45,6 +51,10 @@ struct ThroughputView: View {
         let total = isLoading || (partial && current == 0)
             ? "—" : (partial ? "≥" : "") + Fmt.speed(current) + " tok/s"
         let active = speed.generating > 0
+        let remoteDevices = speed.liveRemote
+        let remoteHelp = remoteDevices.isEmpty ? "" : "\n" + remoteDevices.map {
+            "\($0.displayName): \(Fmt.speed($0.total_speed)) tok/s"
+        }.joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 7) {
             Button {
@@ -54,6 +64,12 @@ struct ThroughputView: View {
                     Text(L("生成速度", "Speed", ja: "生成速度", ko: "생성 속도"))
                         .font(.system(size: 11.5, weight: current > 0 || showChart ? .medium : .regular))
                         .foregroundStyle(current > 0 || showChart ? Theme.text : Theme.text2)
+                    if !remoteDevices.isEmpty {
+                        Image(systemName: "icloud")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.text2)
+                            .help(L("含其他设备实时速度", "Includes live speed from other devices", ja: "他デバイスのリアルタイム速度を含む", ko: "다른 기기의 실시간 속도 포함") + remoteHelp)
+                    }
                     Spacer(minLength: 4)
                     if !showChart && (current > 0 || active) {
                         Image(systemName: SpeedOrb.symbol(for: current, active: active))
@@ -101,19 +117,28 @@ struct ThroughputView: View {
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.text2)
                         }
-                        Text(SpeedOrb.tierLabel(for: current, active: active))
+                        Text(SpeedOrb.tierLabel(for: current, active: active)
+                             + (!remoteDevices.isEmpty ? " · +\(remoteDevices.count)" : ""))
                             .font(.system(size: 10))
                             .foregroundStyle(Theme.text2)
                             .lineLimit(1)
                     }
                     .accessibilityLabel(L("全部 AI 总吞吐", "Total AI throughput", ja: "全 AI の合計スループット", ko: "전체 AI 처리량"))
-                    .help(isLoading ? L("正在读取本机日志…", "Reading local logs…", ja: "ログを読み込み中…", ko: "로컬 로그를 읽는 중…") : status(speed, recent: recent))
+                    .help((isLoading ? L("正在读取本机日志…", "Reading local logs…", ja: "ログを読み込み中…", ko: "로컬 로그를 읽는 중…") : status(speed, recent: recent)) + remoteHelp)
                     Spacer(minLength: 0)
-                    ChipPicker(options: [
-                        (60, L("1 分", "1m", ja: "1 分", ko: "1분")),
-                        (120, L("2 分", "2m", ja: "2 分", ko: "2분")),
-                        (300, L("5 分", "5m", ja: "5 分", ko: "5분"))
-                    ], selection: $seconds, compact: true)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        ChipPicker(options: [
+                            (60, L("1 分", "1m", ja: "1 分", ko: "1분")),
+                            (120, L("2 分", "2m", ja: "2 分", ko: "2분")),
+                            (300, L("5 分", "5m", ja: "5 分", ko: "5분"))
+                        ], selection: $seconds, compact: true)
+                        if shared.hasOtherMacs {
+                            ChipPicker(options: [
+                                (true, L("全部", "All", ja: "全部", ko: "전체")),
+                                (false, L("本机", "Local", ja: "本機", ko: "로컬"))
+                            ], selection: $includeRemote, compact: true)
+                        }
+                    }
                 }
 
                 HStack(alignment: .firstTextBaseline) {

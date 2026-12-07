@@ -84,4 +84,28 @@ final class SharedUsageTests: XCTestCase {
         XCTAssertEqual(a?.payload["tokens_out"] as? Int, 15)
         XCTAssertEqual(a?.payload["requests"] as? Int, 2)
     }
+
+    func testOverviewDecodesWindowsDeviceAndLiveThroughput() throws {
+        let json = """
+        {
+          "usage": [
+            {"device_id":"win-1","device_name":"Windows PC","provider":"gemini","account_key":"\(String(repeating: "c", count: 64))","account_name":"win.acct","plan":"Pro","fetched_at":1796640000000,"limits":[{"kind":"session","percent":25}]}
+          ],
+          "today": {"day":"2026-12-07","tokens_in":100,"tokens_out":50,"requests":3},
+          "devices": [
+            {"id":"mac-1","kind":"mac","name":"MacBook","online":true},
+            {"id":"win-1","kind":"windows","name":"Windows PC","online":true}
+          ],
+          "throughput": [
+            {"device_id":"win-1","device_name":"Windows PC","device_kind":"windows","updated_at":1796640000000,"total_speed":180,"generating":1,"tools":0,"by_source":{"gemini":180},"samples":[[1796639998000,150,30]]}
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(SharedOverview.self, from: Data(json.utf8))
+        XCTAssertEqual(overview.devices.count, 2)
+        XCTAssertEqual(overview.devices[1].kind, "windows")
+        XCTAssertEqual(overview.throughput?.count, 1)
+        XCTAssertEqual(overview.throughput?.first?.total_speed, 180)
+        XCTAssertEqual(overview.throughput?.first?.sourceSpeed(.gemini), 180)
+    }
 }

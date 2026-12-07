@@ -48,7 +48,11 @@ final class CloudSync: ObservableObject {
     private var sentHeartbeatSig: String?
     private var heartbeatSent = false
     private var supportsGeminiAccounts = false
+    private var supportsThroughput = false
     private var lastRequestAt = Date.distantPast
+    private var lastThroughputPushAt = Date.distantPast
+    private var lastThroughputActive = false
+    private var throughputTimer: Timer?
     private var capabilities: DeviceCapabilities?
     private var pendingEvents: [[String: Any]] = []
 
@@ -127,6 +131,11 @@ final class CloudSync: ObservableObject {
         sentHeartbeatSig = nil
         heartbeatSent = false
         supportsGeminiAccounts = false
+        supportsThroughput = false
+        lastThroughputPushAt = .distantPast
+        lastThroughputActive = false
+        throughputTimer?.invalidate()
+        throughputTimer = nil
     }
 
     /// 同一时间只跑一轮；跑的过程中又有新数据，跑完再来一轮
@@ -196,6 +205,7 @@ final class CloudSync: ObservableObject {
                 }
                 if try await syncSessions(l, token: token) { sent = true }
                 if try await syncDaily(l, token: token) { sent = true }
+                if try await syncThroughput(l, token: token) { sent = true }
             }
             if !sent && Date().timeIntervalSince(lastRequestAt) >= Self.heartbeatInterval - 5 {
                 let hb = heartbeatPayload()
@@ -254,6 +264,48 @@ final class CloudSync: ObservableObject {
         if supportsAccounts != supportsGeminiAccounts {
             sentUsage = sentUsage.filter { !$0.key.hasPrefix("gemini:") }
             supportsGeminiAccounts = supportsAccounts
+        }
+        supportsThroughput = response?["throughput"] as? Bool ?? false
+    }
+
+    /// 活跃期间每 4 秒上报一次实时吞吐与近 5 分钟 2 秒采样；空闲后补发一次归零即停。
+    private func syncThroughput(_ l: LocalSnapshot, token: String) async throws -> Bool {
+        guard supportsThroughput else { return false }
+        let now = Date()
+        let tp = Throughput(snapshot: l, now: now)
+        let speed = tp.currentSpeed
+        let active = speed > 0 || tp.generating > 0 || tp.tools > 0
+        updateThroughputTimer(active: active)
+        guard active || lastThroughputActive else { return false }
+        if active && now.timeIntervalSince(lastThroughputPushAt) < 3.5 { return false }
+
+        var bySource: [String: Double] = [:]
+        for r in tp.readings where r.speed > 0 {
+            bySource[r.source.rawValue] = (r.speed * 10).rounded() / 10
+        }
+        let payload: [String: Any] = [
+            "updated_at": Self.ms(now),
+            "total_speed": (speed * 10).rounded() / 10,
+            "generating": tp.generating,
+            "tools": tp.tools,
+            "by_source": bySource,
+            "samples": tp.wireSamples(windowSeconds: 300),
+        ]
+        try await send("PUT", "/api/ingest/throughput", payload, token: token)
+        lastThroughputPushAt = now
+        lastThroughputActive = active
+        return true
+    }
+
+    private func updateThroughputTimer(active: Bool) {
+        if active {
+            guard throughputTimer == nil else { return }
+            throughputTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.kick() }
+            }
+        } else {
+            throughputTimer?.invalidate()
+            throughputTimer = nil
         }
     }
 
