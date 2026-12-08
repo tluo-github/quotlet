@@ -30,6 +30,7 @@ Quotlet 默认从本机日志与本地服务统计 **Claude Code**、**Codex** �
 - **用量历史窗口**：按来源（全部 / Claude Code / Codex / Gemini）和时间段（今天、昨天、7/30/90 天、今年、全部）筛选。支持三家堆叠柱状图叠加速度曲线、项目趋势折线（默认全选，可勾选对比总 token 或输出 token）、每周额度、模型分布和会话表，并可导出 CSV。每日汇总保存在本机，旧日志清理后也不影响历史。
 - **额度通知**：默认开启，达到 90%（可选 80% 或 95%）、用完 100%、重置恢复时提醒。Claude、Codex 和 Gemini 的各窗口均适用，Claude 本机估算也会触发提醒并注明估算，每个窗口的每类提醒只发一次。首次启动时允许 macOS 通知。
 - **可选的 Quotlet Cloud**：用 GitHub 或邮箱验证码登录后，可以在网页后台和 iPhone App 上查看额度、会话和用量分析，还能给 Mac 发远程指令（详见下文）。不登录就不开启。
+- **多 Google 账号同时用（agyx）**：多个 Google AI Pro / Ultra 账号可以在几个终端里同时跑 `agy`，面板同时显示每个账号的实时额度，账号名默认缩略显示（详见下文）。
 - **五种语言**：简体中文、繁體中文、English、日本語、한국어，默认跟随系统，也可以在设置里切换。外观支持浅色、深色和自动。
 - 刷新频率可调，支持 HTTP 代理；连不上 Anthropic 时会提示去设置代理。
 
@@ -53,6 +54,38 @@ Quotlet 默认从本机日志与本地服务统计 **Claude Code**、**Codex** �
   <img src="docs/ios-sessions-zh.png" width="32%" alt="iPhone App：会话">
   <img src="docs/ios-commands-zh.png" width="32%" alt="iPhone App：远程指令">
 </p>
+
+## 多 Google 账号：agyx
+
+有好几个 Google AI Pro / Ultra 账号？仓库里附带的命令行工具 **agyx** 让几个终端**同时**用不同账号跑 Antigravity CLI（`agy`），Quotlet 面板同时显示每个账号的实时额度。
+
+- **多个账号同时开**：`agy --profile=work` 和 `agy --profile=home` 可以在两个终端里同时跑，互不影响，不用再反复 `/logout`、开浏览器重新登录。
+- **每个账号只登录一次**：第一次用某个名字时，agy 会打开浏览器让你登录；登录完成后 agyx 自动把 token 存进 macOS 钥匙串（不落明文文件），以后切换都不用再开浏览器。
+- **Quotlet 同时显示所有账号**：装了 agyx 后，Quotlet 自动通过 `agyx usage --json` 汇总每个账号的 5 小时和每周额度，每个账号都显示为实时。没装 agyx 时 Quotlet 照旧工作，不受影响。
+- **账号名缩略显示**：面板里的 Google 账号默认显示成 `ale•••te` 这样，截图、共享屏幕时不暴露账号；在设置里打开「显示完整 Google 账号」可改回完整显示。
+- **自带代理设置**：默认 `http://127.0.0.1:7890`，用 `agyx proxy set <地址>` 修改，`agyx proxy off` 关闭。
+
+安装（目前需要从源码编译）：
+
+```bash
+git clone https://github.com/tluo-github/quotlet.git && cd quotlet
+swift build -c release --product agyx
+cp .build/release/agyx ~/.local/bin/
+# 可选：让 agy 命令直接支持 --profile（加到 ~/.zshrc）
+agy() { agyx agy "$@" }
+```
+
+使用：
+
+```bash
+agy --profile=work      # 第一次会打开浏览器登录，登录后自动保存
+agy --profile=home -c   # 其余参数原样交给 agy
+agyx list               # 已保存的账号（* 为钥匙串当前账号，即直接运行 agy 时用的账号）
+agyx usage              # 所有账号的额度（缓存 90 秒，--refresh 强制刷新）
+agyx save 名字          # 把当前登录保存为"名字"；agyx rm 名字 删除
+```
+
+> 原理：agy 只在启动时从钥匙串读一次登录 token，之后在内存里自动续期。agyx 在启动前把目标账号的 token 写进钥匙串，已经打开的窗口不受影响；查询额度时依次切换账号运行 `agy usage --json`，结束后恢复钥匙串。这依赖 agy 目前的行为，agy 大版本更新后 agyx 可能需要跟着调整。
 
 ## 系统要求
 

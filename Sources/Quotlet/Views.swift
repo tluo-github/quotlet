@@ -9,8 +9,17 @@ struct ContentView: View {
     @ObservedObject private var cloud = Cloud.shared
     @State private var tab: Tab
     @State private var showSettings: Bool
-    /// 固定弹窗高度，让顶边贴住状态栏；适配 3+ Google 账号及展开视图免滚动，小屏按可见区自适应封顶。
-    static let panelHeight: CGFloat = min(820, (NSScreen.main?.visibleFrame.height ?? 960) - 24)
+    /// 固定弹窗高度，让顶边贴住状态栏；适配 Claude + 3 个 Google 账号 + 展开生成速度免滚动，小屏按可见区自适应封顶。
+    static let panelHeight: CGFloat = min(860, (NSScreen.main?.visibleFrame.height ?? 960) - 24)
+    /// 额度页内容和固定部分（标题栏、标签栏、底栏）的实际高度，用来让额度页的面板高度贴合内容
+    @State private var usageContentHeight: CGFloat = 0
+    @State private var chromeHeight: CGFloat = 0
+
+    /// 额度页按内容收缩（收起"生成速度"时变矮），最高 panelHeight；其他页面和设置页固定 panelHeight
+    private var currentPanelHeight: CGFloat {
+        guard !showSettings, tab == .usage, usageContentHeight > 0, chromeHeight > 0 else { return Self.panelHeight }
+        return min(Self.panelHeight, (chromeHeight + usageContentHeight).rounded(.up))
+    }
 
     init(startInSettings: Bool = false, initialTab: Tab = .usage) {
         _showSettings = State(initialValue: startInSettings)
@@ -36,14 +45,17 @@ struct ContentView: View {
                 SettingsView { showSettings = false }
                     .id(store.language)
             } else {
-                header
-                    .padding(.horizontal, 14)
-                    .padding(.top, 11)
-                    .padding(.bottom, 6)
+                VStack(spacing: 0) {
+                    header
+                        .padding(.horizontal, 14)
+                        .padding(.top, 11)
+                        .padding(.bottom, 6)
 
-                TabBar(options: Tab.allCases.map { ($0, $0.title) }, selection: $tab)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
+                    TabBar(options: Tab.allCases.map { ($0, $0.title) }, selection: $tab)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                }
+                .measureHeight(ChromeHeightKey.self)
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 11) {
@@ -62,19 +74,27 @@ struct ContentView: View {
                         .padding(.horizontal, 14)
                         .padding(.top, 6)
                         .padding(.bottom, 14)
+                        .measureHeight(UsageContentHeightKey.self)
                     }
-                    .scrollIndicators(.hidden)
+                    // .hidden 在接了鼠标或系统设为"始终显示滚动条"时仍会显示，.never 才能保证展开 / 收起时右侧不出现滚动条
+                    .scrollIndicators(.never)
                     .compatScrollBounceBasedOnSize()
                     .id(tab)
                 }
                 .frame(maxHeight: .infinity)
                 .id(store.language)   // 切换语言后整页重建，所有文字立即换成新语言
 
-                Hairline()
-                footer
+                VStack(spacing: 0) {
+                    Hairline()
+                    footer
+                }
+                .measureHeight(ChromeHeightKey.self)
             }
         }
-        .frame(width: 320, height: Self.panelHeight)
+        .onPreferenceChange(ChromeHeightKey.self) { if $0 > 0 { chromeHeight = $0 } }
+        .onPreferenceChange(UsageContentHeightKey.self) { if $0 > 0, tab == .usage { usageContentHeight = $0 } }
+        .frame(width: 320, height: currentPanelHeight)
+        .background(PanelWindowSizer(height: currentPanelHeight))
         .background(PanelBackdrop().ignoresSafeArea())
         .onAppear { store.refreshIfStale() }
     }
@@ -565,9 +585,10 @@ struct ProviderGroup: View {
                 QuotaRows(limits: limits, now: now, groupGeminiLimits: source == .gemini,
                           inlineHeroSession: session != nil)
             } else if let account = singleAccount {
-                let staleNote = account.isCurrent ? nil : Fmt.sessionTime(account.observedAt, now: now)
+                let live = account.isCurrent || account.isLive
+                let staleNote = live ? nil : Fmt.sessionTime(account.observedAt, now: now)
                 QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
-                          estimatedReset: !account.isCurrent, inlineHeroSession: session != nil,
+                          estimatedReset: !live, inlineHeroSession: session != nil,
                           staleNote: staleNote)
             } else {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
@@ -580,7 +601,12 @@ struct ProviderGroup: View {
                             if let plan = account.plan, plan != self.plan {
                                 Text(plan).font(Theme.caption).foregroundStyle(Theme.text2)
                             }
-                            if account.isCurrent {
+                            // 绿点：正在使用的账号（有 agy 在运行或桌面端登录中），可同时有多个；
+                            // 一个都没有在运行时，沿用原来的"当前登录"绿点。
+                            if account.isRunning {
+                                Circle().fill(Theme.live).frame(width: 5, height: 5)
+                                    .help(L("正在使用", "In use", ja: "使用中", ko: "사용 중"))
+                            } else if account.isCurrent && !accounts.contains(where: \.isRunning) {
                                 Circle().fill(Theme.live).frame(width: 5, height: 5)
                                     .help(L("当前登录", "Signed in", ja: "ログイン中", ko: "로그인 중"))
                             } else if let remoteDev = account.sharedDeviceName {
@@ -599,9 +625,10 @@ struct ProviderGroup: View {
                                     .foregroundStyle(heroPercentColor(session: accSession, weekly: accWeekly))
                             }
                         }
-                        let staleNote = account.isCurrent ? nil : Fmt.sessionTime(account.observedAt, now: now)
+                        let live = account.isCurrent || account.isLive
+                        let staleNote = live ? nil : Fmt.sessionTime(account.observedAt, now: now)
                         QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
-                                  estimatedReset: !account.isCurrent, inlineHeroSession: accSession != nil,
+                                  estimatedReset: !live, inlineHeroSession: accSession != nil,
                                   staleNote: staleNote)
                     }
                 }
@@ -803,13 +830,14 @@ private struct QuotaRows: View {
     var estimatedReset = false
     var inlineHeroSession = false
     var staleNote: String? = nil
-    @State private var showModelLimits = false
 
     var body: some View {
         let session = limits.first { $0.kind == "session" }
         let weekly = limits.first { $0.kind == "weekly_all" }
-        let modelLimits = groupGeminiLimits ? limits.filter { $0.scope == "Claude / GPT" } : []
-        let modelIDs = Set(modelLimits.map(\.id))
+        // Google 账号下不展示第三方 Claude / GPT 限额进度
+        let hiddenIDs = groupGeminiLimits
+            ? Set(limits.filter { $0.scope == "Claude / GPT" }.map(\.id))
+            : []
         VStack(alignment: .leading, spacing: 6) {
             if let session {
                 LimitRow(item: session, now: now, weekly: weekly, estimatedReset: estimatedReset,
@@ -819,34 +847,12 @@ private struct QuotaRows: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
-            ForEach(limits.filter { $0.id != session?.id && $0.id != weekly?.id && !modelIDs.contains($0.id) }) { item in
+            ForEach(limits.filter { $0.id != session?.id && $0.id != weekly?.id && !hiddenIDs.contains($0.id) }) { item in
                 if item.kind.hasPrefix("weekly") {
                     WeeklyQuota(item: item, now: now, estimatedReset: estimatedReset)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 } else {
                     LimitRow(item: item, now: now, estimatedReset: estimatedReset)
-                }
-            }
-
-            if !modelLimits.isEmpty {
-                DisclosureGroup(isExpanded: $showModelLimits) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(modelLimits) { item in
-                            if item.kind.hasPrefix("weekly") {
-                                WeeklyQuota(item: item, now: now, label: LimitItem.shortLabel(kind: "weekly_all", scope: nil),
-                                            estimatedReset: estimatedReset)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                            } else {
-                                LimitRow(item: item, now: now,
-                                         label: item.kind.hasPrefix("session") ? LimitItem.shortLabel(kind: "session", scope: nil) : nil,
-                                         estimatedReset: estimatedReset)
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    Text(L("Claude / GPT 限额", "Claude / GPT limits", ja: "Claude / GPT の使用枠", ko: "Claude / GPT 한도"))
-                        .font(.system(size: 11)).foregroundStyle(Theme.text2)
                 }
             }
         }
@@ -1034,45 +1040,53 @@ struct SettingsView: View {
     /// 不带标题的常用设置：语言、外观、开机启动、刷新频率
     private var generalGroup: some View {
         SettingsGroup(title: nil) {
-            SettingsRow {
-                SettingsLabel(L("界面语言", "Language", ja: "言語", ko: "언어"), icon: "globe")
-                Spacer(minLength: 4)
+            AdaptiveSettingsRow {
+                SettingsLabel(L("语言", "Language", ja: "言語", ko: "언어"), icon: "globe")
+            } control: {
                 ChipPicker(options: [("", L("自动", "Auto", ja: "自動", ko: "자동")),
                                      ("zh", "简体"), ("zh-Hant", "繁體"), ("en", "EN"), ("ja", "日本語"), ("ko", "한국어")],
                            selection: $store.language, compact: true)
-                    .fixedSize()
             }
             RowGap()
-            SettingsRow {
+            AdaptiveSettingsRow {
                 SettingsLabel(L("外观", "Appearance", ja: "外観", ko: "화면 모드"), icon: "circle.lefthalf.filled")
-                Spacer()
+            } control: {
                 ChipPicker(options: [("", L("自动", "Auto", ja: "自動", ko: "자동")),
                                      ("light", L("浅色", "Light", ja: "ライト", ko: "라이트")),
                                      ("dark", L("深色", "Dark", ja: "ダーク", ko: "다크"))],
                            selection: $store.appearance)
             }
             RowGap()
-            SettingsRow {
+            AdaptiveSettingsRow {
                 SettingsLabel(L("状态栏来源", "Menu bar source", ja: "メニューバーのソース", ko: "메뉴 막대 소스"), icon: "menubar.rectangle")
-                Spacer()
-                ChipPicker(options: [(Source.claude, "Claude"), (.codex, "Codex"), (.gemini, "Gemini")], selection: $store.menuBarSource)
+            } control: {
+                ChipPicker(options: [(Source.claude, "Claude"), (.codex, "Codex"), (.gemini, "Gemini")], selection: $store.menuBarSource, compact: true)
             }
             RowGap()
-            SettingsRow {
+            AdaptiveSettingsRow {
                 SettingsLabel(L("状态栏", "Menu bar", ja: "メニューバー", ko: "메뉴 막대"), icon: "menubar.rectangle")
-                Spacer(minLength: 4)
+            } control: {
                 ChipPicker(options: [("full", L("5h 41% 周 62%", "5h 41% Wk 62%", ja: "5h 41% 週 62%", ko: "5h 41% 주 62%")),
                                      ("compact", "41% 62%")],
                            selection: $store.menuBarStyle)
-                    .fixedSize()
             }
             RowGap()
             SettingsRow {
+                SettingsLabel(L("显示完整 Google 账号", "Show full Google account", ja: "Google アカウントを完全表示", ko: "Google 계정 전체 표시"),
+                              icon: "person.crop.circle",
+                              detail: L("关闭时显示为 ale•••te",
+                                        "Off: shown as ale•••te",
+                                        ja: "オフ時は ale•••te と表示",
+                                        ko: "끄면 ale•••te처럼 표시"))
+                Spacer()
+                SwitchToggle(isOn: $store.showFullAccountNames)
+            }
+            RowGap()
+            AdaptiveSettingsRow {
                 SettingsLabel(L("额度刷新", "Refresh", ja: "更新間隔", ko: "새로 고침"), icon: "arrow.clockwise",
                               inline: L("分钟", "min", ja: "分", ko: "분"))
-                Spacer(minLength: 4)
+            } control: {
                 ChipPicker(options: Store.refreshChoices.map { ($0, "\($0)") }, selection: $store.refreshMinutes, compact: true)
-                    .fixedSize()
             }
             .disabled(!store.usageAPIEnabled)
             .opacity(store.usageAPIEnabled ? 1 : 0.45)
@@ -1430,6 +1444,32 @@ struct SettingsRow<Content: View>: View {
     }
 }
 
+/// 标题 + 右侧选项的设置行：一行放得下就一行；放不下（英文、日文等较长标题）就把选项换到第二行并靠右，
+/// 标题和选项都不折行，避免标题被挤成一字一行或选项文字断开。
+struct AdaptiveSettingsRow<Label: View, Control: View>: View {
+    @ViewBuilder let label: Label
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        SettingsRow {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    label.fixedSize()
+                    Spacer(minLength: 4)
+                    control.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    label
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        control.fixedSize()
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 设置行左侧：标题，可带一行灰色说明或一行彩色状态（成功绿 / 失败红）
 struct SettingsLabel: View {
     let title: String
@@ -1534,6 +1574,8 @@ struct ChipPicker<T: Hashable>: View {
                 Button { selection = value } label: {
                     Text(title)
                         .font(.system(size: 11.5, weight: on ? .medium : .regular))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(on ? Theme.surface : Theme.text2)
                         .padding(.horizontal, compact ? 6 : 9).padding(.vertical, 3)
                         .frame(minWidth: compact ? 24 : 0)

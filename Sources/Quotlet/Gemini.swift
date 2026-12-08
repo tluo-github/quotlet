@@ -21,9 +21,7 @@ struct GeminiAccount: Equatable {
         self.name = name
     }
 
-    init?(userStatus root: [String: Any]?) {
-        guard let status = root?["userStatus"] as? [String: Any],
-              let address = status["email"] as? String else { return nil }
+    init?(email address: String) {
         let email = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let parts = email.split(separator: "@", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
@@ -31,12 +29,34 @@ struct GeminiAccount: Equatable {
         let key = SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
         self.init(key: key, name: String(parts[0]))
     }
+
+    /// 界面上缩略显示账号名，保护截图和共享屏幕时的账号信息：
+    /// alexanderwhite → ale•••te，alice → a•••e，ab → a•。
+    static func maskedName(_ name: String) -> String {
+        let chars = Array(name)
+        switch chars.count {
+        case 0: return name
+        case 1...2: return String(chars[0]) + "•"
+        case 3...5: return String(chars[0]) + "•••" + String(chars[chars.count - 1])
+        default: return String(chars.prefix(3)) + "•••" + String(chars.suffix(2))
+        }
+    }
+
+    init?(userStatus root: [String: Any]?) {
+        guard let status = root?["userStatus"] as? [String: Any],
+              let address = status["email"] as? String else { return nil }
+        self.init(email: address)
+    }
 }
 
 struct GeminiQuotaRead {
     var accounts: [GeminiLimits] = []
     var activeKey: String? = nil
-    /// 当本地 language_server hub 未运行时，通过 `agy usage --json` 获取的实时 CLI 额度。
+    /// 本机当前仍在实时更新的账号 key（IDE 与 CLI 分别登录不同账号时可同时包含两者）。
+    var liveKeys: Set<String> = []
+    /// 正在使用的账号：有 agy CLI 进程在运行，或桌面端 Antigravity 当前登录（每个都显示绿点）。
+    var runningKeys: Set<String> = []
+    /// 当无法识别 CLI 登录账号时，通过 `agy usage --json` 获取的匿名实时 CLI 额度回退。
     var cliLimits: GeminiLimits? = nil
 
     var primary: GeminiLimits? {
@@ -354,8 +374,16 @@ enum GeminiAPI {
     private static var lastFetchAt = Date.distantPast
     private static var lastCLIFetchAt = Date.distantPast
     private static var lastRead: GeminiQuotaRead?
+    private static var lastHubAccount: GeminiAccount?
+    private static var hubAccountChangedAt: Date?
+    private static var lastCLIAccount: GeminiAccount?
+    private static var lastObservedCLILogAccount: GeminiAccount?
+    private static var lastAgyxFetchAt = Date.distantPast
+    private static var lastAgyxRead: AgyxQuotaRead?
     private static let minFetchInterval: TimeInterval = 15
     private static let minCLIFetchInterval: TimeInterval = 60
+    /// agyx 汇总的账号数据在这段时间内视为"实时"
+    private static let agyxLiveWindow: TimeInterval = 10 * 60
 
     static func validResetTime(_ date: Date?) -> Date? {
         guard let date, date.timeIntervalSince1970 > 0 else { return nil }
@@ -465,13 +493,170 @@ enum GeminiAPI {
         return buckets
     }
 
-    private static func fetchCLIQuotaBuckets(timeout: TimeInterval = 12) async -> [GeminiLimits.Bucket] {
-        guard let executable = CLICapabilityProber.findExecutable(named: "agy") else { return [] }
-        return await withCheckedContinuation { continuation in
+    /// 解析 agy CLI 日志中的登录账号与认证时间（例如 `applyAuthResult: email=...`）。
+    static func parseCLILogAuth(from text: String, referenceDate: Date = Date(),
+                                calendar: Calendar = .current) -> (account: GeminiAccount, at: Date?)? {
+        var latest: (account: GeminiAccount, at: Date?)?
+        let markers = ["applyAuthResult: email=", "authenticated successfully as "]
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            var emailRaw: Substring?
+            for marker in markers {
+                guard let range = rawLine.range(of: marker) else { continue }
+                let tail = rawLine[range.upperBound...]
+                let end = tail.firstIndex { $0 == "," || $0.isWhitespace } ?? tail.endIndex
+                emailRaw = tail[..<end]
+                break
+            }
+            guard let emailRaw, let account = GeminiAccount(email: String(emailRaw)) else { continue }
+            let at = parseGlogTimestamp(line: rawLine, referenceDate: referenceDate, calendar: calendar)
+            if let prev = latest, let at, let prevAt = prev.at {
+                if at >= prevAt { latest = (account, at) }
+            } else {
+                latest = (account, at)
+            }
+        }
+        return latest
+    }
+
+    private static func parseGlogTimestamp(line: Substring, referenceDate: Date, calendar: Calendar) -> Date? {
+        // glog 格式：I1207 18:21:08.127299 ...
+        guard line.count >= 14, let first = line.first,
+              first == "I" || first == "W" || first == "E" || first == "F" else { return nil }
+        let rest = line.dropFirst()
+        guard let spaceIdx = rest.firstIndex(of: " ") else { return nil }
+        let md = rest[..<spaceIdx]
+        guard md.count == 4,
+              let month = Int(md.prefix(2)), (1...12).contains(month),
+              let day = Int(md.suffix(2)), (1...31).contains(day) else { return nil }
+        let afterSpace = rest[rest.index(after: spaceIdx)...]
+        let timeTokenEnd = afterSpace.firstIndex(where: \.isWhitespace) ?? afterSpace.endIndex
+        let timeToken = afterSpace[..<timeTokenEnd]
+        let timeAndFrac = timeToken.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let hms = timeAndFrac[0].split(separator: ":", omittingEmptySubsequences: false)
+        guard hms.count == 3,
+              let hour = Int(hms[0]), (0...23).contains(hour),
+              let minute = Int(hms[1]), (0...59).contains(minute),
+              let second = Int(hms[2]), (0...59).contains(second) else { return nil }
+        var nanosecond = 0
+        if timeAndFrac.count == 2 {
+            let digits = String(timeAndFrac[1].prefix(9))
+            if let val = Int(digits) {
+                let scale = Int(pow(10.0, Double(max(0, 9 - digits.count))))
+                nanosecond = val * scale
+            }
+        }
+        let refYear = calendar.component(.year, from: referenceDate)
+        var comps = DateComponents(year: refYear, month: month, day: day,
+                                   hour: hour, minute: minute, second: second, nanosecond: nanosecond)
+        guard var date = calendar.date(from: comps) else { return nil }
+        if date.timeIntervalSince(referenceDate) > 86_400 {
+            comps.year = refYear - 1
+            date = calendar.date(from: comps) ?? date
+        }
+        return date
+    }
+
+    /// 读取 `~/.gemini/antigravity-cli/log/cli-*.log` 中最近一次成功的 OAuth 账号及时间。
+    static func latestCLILogAuth(in home: URL = GeminiLogs.home) -> (account: GeminiAccount, at: Date)? {
+        let logDir = home.appendingPathComponent("antigravity-cli/log")
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: logDir, includingPropertiesForKeys: keys) else {
+            return nil
+        }
+        let candidates = entries
+            .filter { $0.pathExtension == "log" && $0.lastPathComponent.hasPrefix("cli-") }
+            .compactMap { url -> (url: URL, mtime: Date, size: Int)? in
+                guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                      let mtime = vals.contentModificationDate else { return nil }
+                return (url, mtime, vals.fileSize ?? 0)
+            }
+            .sorted { $0.mtime > $1.mtime }
+            .prefix(8)
+
+        var best: (account: GeminiAccount, at: Date)?
+        for item in candidates {
+            guard item.size > 0, item.size <= 4_000_000,
+                  let text = try? String(contentsOf: item.url, encoding: .utf8),
+                  let parsed = parseCLILogAuth(from: text, referenceDate: item.mtime) else { continue }
+            let at = parsed.at ?? item.mtime
+            if best == nil || at > best!.at {
+                best = (parsed.account, at)
+            }
+        }
+        return best
+    }
+
+    /// 解析 agy 日志开头的 `Starting language server process with pid N`（N 即 agy 进程本身的 pid）。
+    static func parseCLILogPID(from text: String) -> Int32? {
+        let marker = "Starting language server process with pid "
+        guard let range = text.range(of: marker) else { return nil }
+        let digits = text[range.upperBound...].prefix { $0.isNumber }
+        return Int32(digits)
+    }
+
+    /// pid 对应的进程仍在运行、可执行文件名是 agy，且启动时间不晚于日志创建（排除 pid 被复用）。
+    static func isRunningAgyProcess(pid: Int32, logCreatedAt: Date) -> Bool {
+        guard pid > 0 else { return false }
+        var pathBuffer = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0 else { return false }
+        let path = String(cString: pathBuffer)
+        guard (path as NSString).lastPathComponent == "agy" else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size {
+            let startedAt = Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec))
+            if startedAt > logCreatedAt.addingTimeInterval(120) { return false }
+        }
+        return true
+    }
+
+    /// 正在运行的 agy CLI 各自登录的账号：每个 agy 进程写一份 `log/cli-*.log`，
+    /// 开头有它的 pid，认证成功后写入邮箱（窗口内 /logout 换号时取最后一次）。
+    /// 运行中的 agy 每小时续期都会写日志，所以只看最近 3 小时修改过的日志。
+    static func runningCLIAccounts(in home: URL = GeminiLogs.home, now: Date = Date(),
+                                   isRunning: (Int32, Date) -> Bool = isRunningAgyProcess) -> [GeminiAccount] {
+        let logDir = home.appendingPathComponent("antigravity-cli/log")
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey, .fileSizeKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: logDir, includingPropertiesForKeys: keys) else {
+            return []
+        }
+        var accounts: [GeminiAccount] = []
+        for url in entries where url.pathExtension == "log" && url.lastPathComponent.hasPrefix("cli-") {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  let mtime = values.contentModificationDate, now.timeIntervalSince(mtime) < 3 * 3600,
+                  (values.fileSize ?? 0) <= 16_000_000,
+                  let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            let head = String(decoding: handle.readData(ofLength: 4096), as: UTF8.self)
+            try? handle.close()
+            guard let pid = parseCLILogPID(from: head),
+                  isRunning(pid, values.creationDate ?? mtime),
+                  let text = try? String(contentsOf: url, encoding: .utf8),
+                  let account = parseCLILogAuth(from: text, referenceDate: mtime)?.account,
+                  !accounts.contains(account) else { continue }
+            accounts.append(account)
+        }
+        return accounts
+    }
+
+    /// 当 IDE 与 CLI 同时登录了不同账号时，按最近活跃/认证时间决定哪个账号作为主显示账号。
+    static func resolveActiveKey(hubAccount: GeminiAccount?, cliAccount: GeminiAccount?,
+                                 ideActivityAt: Date?, cliActivityAt: Date?) -> String? {
+        if let hub = hubAccount, let cli = cliAccount, hub != cli {
+            if let cliAt = cliActivityAt, cliAt > (ideActivityAt ?? .distantPast) {
+                return cli.key
+            }
+            return hub.key
+        }
+        return hubAccount?.key ?? cliAccount?.key
+    }
+
+    private static func runCLICommand(executable: String, arguments: [String], timeout: TimeInterval) async -> Data? {
+        await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: executable)
-                proc.arguments = ["usage", "--json"]
+                proc.arguments = arguments
+                proc.environment = SubprocessProviderRunner.buildEnvironment()
                 proc.standardInput = FileHandle.nullDevice
                 let outPipe = Pipe()
                 proc.standardOutput = outPipe
@@ -479,7 +664,7 @@ enum GeminiAPI {
                 do {
                     try proc.run()
                 } catch {
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: nil)
                     return
                 }
 
@@ -497,27 +682,126 @@ enum GeminiAPI {
                 if sem.wait(timeout: .now() + timeout) == .timedOut {
                     proc.terminate()
                     _ = sem.wait(timeout: .now() + 0.5)
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: nil)
                     return
                 }
                 _ = readGroup.wait(timeout: .now() + 1)
                 guard proc.terminationStatus == 0, !outData.isEmpty else {
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: nil)
                     return
                 }
-                continuation.resume(returning: parseCLIQuotaBuckets(from: outData))
+                continuation.resume(returning: outData)
             }
         }
     }
 
-    /// 向本地 language_server 查询配额快照和套餐信息；桌面端未运行时回退调用 `agy usage --json`。
-    static func fetchQuota(force: Bool = false) async -> GeminiQuotaRead {
+    private static func fetchCLIQuota(timeout: TimeInterval = 12) async -> (buckets: [GeminiLimits.Bucket], account: GeminiAccount?) {
+        guard let executable = CLICapabilityProber.findExecutable(named: "agy") else { return ([], nil) }
+        // 用独立临时日志文件捕获本次 `agy usage --json` 对应的真实 OAuth 账号，避免污染 ~/.gemini/antigravity-cli/log/。
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quotlet-agy-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        if let outData = await runCLICommand(executable: executable,
+                                             arguments: ["--log-file", logURL.path, "usage", "--json"],
+                                             timeout: timeout) {
+            let buckets = parseCLIQuotaBuckets(from: outData)
+            if !buckets.isEmpty {
+                let account = (try? String(contentsOf: logURL, encoding: .utf8))
+                    .flatMap { parseCLILogAuth(from: $0)?.account }
+                return (buckets, account)
+            }
+        }
+        // 兼容可能不支持 `--log-file` 的旧版 agy CLI
+        if let outData = await runCLICommand(executable: executable, arguments: ["usage", "--json"], timeout: timeout) {
+            return (parseCLIQuotaBuckets(from: outData), nil)
+        }
+        return ([], nil)
+    }
+
+    // MARK: agyx（可选的多 Google 账号中间层）
+
+    /// `agyx usage --json` 的解析结果：每个已保存账号的额度，以及钥匙串当前（直接运行 agy 时）的账号。
+    struct AgyxQuotaRead {
+        var accounts: [GeminiLimits] = []
+        var keychainAccount: GeminiAccount?
+    }
+
+    private static let agyxISO: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// 解析 agyx 的汇总输出：{"agyx_version":1, "keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error}]}，
+    /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过。
+    static func parseAgyxReport(from data: Data) -> AgyxQuotaRead? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["agyx_version"] != nil,
+              let items = root["accounts"] as? [[String: Any]] else { return nil }
+        let keychainProfile = root["keychain_profile"] as? String
+        var read = AgyxQuotaRead()
+        for item in items {
+            guard let email = item["email"] as? String, let account = GeminiAccount(email: email) else { continue }
+            if let keychainProfile, item["profile"] as? String == keychainProfile {
+                read.keychainAccount = account
+            }
+            guard let usage = item["usage"] as? [String: Any],
+                  let observedAt = (item["observed_at"] as? String).flatMap(agyxISO.date(from:)) else { continue }
+            let buckets = parseCLIQuotaBuckets(from: usage)
+            guard !buckets.isEmpty else { continue }
+            read.accounts.append(GeminiLimits(plan: nil, buckets: buckets, observedAt: observedAt, account: account))
+        }
+        return read
+    }
+
+    /// 装了 agyx 且保存了账号时，通过它一次拿到所有账号的额度；没装则返回 nil，走原有逻辑。
+    private static func fetchAgyxQuota(force: Bool) async -> AgyxQuotaRead? {
+        guard let executable = CLICapabilityProber.findExecutable(named: "agyx") else { return nil }
         if !force, let recent = lock.withLock({
-            Date().timeIntervalSince(lastFetchAt) < minFetchInterval ? lastRead : nil
+            Date().timeIntervalSince(lastAgyxFetchAt) < minCLIFetchInterval ? lastAgyxRead : nil
         }) {
             return recent
         }
+        lock.withLock { lastAgyxFetchAt = Date() }
+        // agyx 自带缓存（默认 90 秒）；手动刷新时要求 15 秒内的数据
+        let arguments = ["usage", "--json"] + (force ? ["--max-age", "15"] : [])
+        guard let data = await runCLICommand(executable: executable, arguments: arguments, timeout: 75),
+              let read = parseAgyxReport(from: data),
+              !read.accounts.isEmpty || read.keychainAccount != nil else {
+            lock.withLock { lastAgyxRead = nil }
+            return nil
+        }
+        lock.withLock { lastAgyxRead = read }
+        return read
+    }
+
+    /// 向本地 language_server 查询配额快照和套餐信息；桌面端未运行、或 agy CLI 登录了不同账号时也同步查询 `agy usage --json`。
+    static func fetchQuota(force: Bool = false,
+                           latestIDEActivity: Date? = nil,
+                           latestCLIActivity: Date? = nil) async -> GeminiQuotaRead {
+        let cliLogAuth = latestCLILogAuth()
+        if !force {
+            let cliLogSwitched = lock.withLock {
+                cliLogAuth?.account != nil && cliLogAuth?.account != lastObservedCLILogAccount
+            }
+            if !cliLogSwitched, let recent = lock.withLock({
+                Date().timeIntervalSince(lastFetchAt) < minFetchInterval ? lastRead : nil
+            }) {
+                return recent
+            }
+        }
         let startedAt = Date()
+        lock.withLock {
+            if let acc = cliLogAuth?.account {
+                lastObservedCLILogAccount = acc
+            }
+        }
+
+        var hubAccount: GeminiAccount? = nil
+        var hubBuckets: [GeminiLimits.Bucket] = []
+        var hubPlan: String? = nil
+        var hubObservedAt: Date? = nil
         if let hub = activeHub() {
             // 避免在账号切换期间把旧登录的额度归到新账号。
             let before = GeminiAccount(userStatus: await callRPC(hub: hub, method: "GetUserStatus"))
@@ -528,53 +812,173 @@ enum GeminiAPI {
             if before == after {
                 let buckets = quota.map(parseQuotaBuckets) ?? []
                 if !buckets.isEmpty {
-                    let plan = tier.flatMap(GeminiLimits.parsePlan)
-                    return finishRead(startedAt: startedAt, account: after, buckets: buckets, plan: plan)
+                    hubAccount = after
+                    hubBuckets = buckets
+                    hubPlan = tier.flatMap(GeminiLimits.parsePlan)
+                    hubObservedAt = Date()
                 }
             }
         }
 
-        // agy CLI 不写 daemon/hub_*.json，桌面端关闭或 hub 不可用时走 `agy usage --json`（60 秒节流，手动刷新可强制）。
-        let shouldQueryCLI = force || lock.withLock {
-            Date().timeIntervalSince(lastCLIFetchAt) >= minCLIFetchInterval || lastRead?.cliLimits == nil
-        }
-        if shouldQueryCLI {
-            lock.withLock { lastCLIFetchAt = Date() }
-            let cliBuckets = await fetchCLIQuotaBuckets()
-            if !cliBuckets.isEmpty {
-                return finishRead(startedAt: startedAt, cliBuckets: cliBuckets)
+        // agy CLI 不写 daemon/hub_*.json：
+        // 1. 桌面端关闭或 hub 不可用时走 `agy usage --json`；
+        // 2. 桌面端正在运行但 agy CLI 登录了另一个 Google 账号时，也查询 `agy usage --json`（60 秒节流，手动刷新或切号立即可查）。
+        let runningCLI = runningCLIAccounts()
+
+        // 3. 装了 agyx 时由它汇总所有已保存账号；钥匙串里的账号也已被 agyx 覆盖时不再单独跑 `agy usage`。
+        let agyx = await fetchAgyxQuota(force: force)
+
+        let hasHub = !hubBuckets.isEmpty
+        let cliKnownDiffFromHub = hasHub && cliLogAuth?.account != nil && cliLogAuth?.account != hubAccount
+        let cliNeedsProbeWithoutLog = hasHub && cliLogAuth == nil && latestCLIActivity != nil
+        let wantsCLI = (!hasHub || cliKnownDiffFromHub || cliNeedsProbeWithoutLog) && agyx?.keychainAccount == nil
+
+        var cliBuckets: [GeminiLimits.Bucket] = []
+        var cliAccount: GeminiAccount? = nil
+        var cliObservedAt: Date? = nil
+        var didQueryCLI = false
+        if wantsCLI {
+            let shouldQueryCLI = force || lock.withLock {
+                let switched = cliLogAuth?.account != nil && cliLogAuth?.account != lastCLIAccount
+                if switched { return true }
+                if Date().timeIntervalSince(lastCLIFetchAt) >= minCLIFetchInterval { return true }
+                return !hasHub && lastRead?.cliLimits == nil && lastCLIAccount == nil
+            }
+            if shouldQueryCLI {
+                didQueryCLI = true
+                lock.withLock { lastCLIFetchAt = Date() }
+                let fetched = await fetchCLIQuota()
+                if !fetched.buckets.isEmpty {
+                    cliBuckets = fetched.buckets
+                    cliAccount = fetched.account
+                    cliObservedAt = Date()
+                }
             }
         }
-        return finishRead(startedAt: startedAt)
+
+        return finishRead(
+            startedAt: startedAt,
+            hubAccount: hubAccount,
+            hubBuckets: hubBuckets,
+            hubPlan: hubPlan,
+            hubObservedAt: hubObservedAt,
+            cliAccount: cliAccount,
+            cliBuckets: cliBuckets,
+            cliObservedAt: cliObservedAt,
+            didQueryCLI: didQueryCLI,
+            cliLogAuth: cliLogAuth,
+            wantsCLI: wantsCLI,
+            agyx: agyx,
+            runningCLI: runningCLI,
+            latestIDEActivity: latestIDEActivity,
+            latestCLIActivity: latestCLIActivity
+        )
     }
 
-    private static func finishRead(startedAt: Date, account: GeminiAccount? = nil,
-                                   buckets: [GeminiLimits.Bucket] = [], plan: String? = nil,
-                                   cliBuckets: [GeminiLimits.Bucket] = []) -> GeminiQuotaRead {
+    private static func finishRead(startedAt: Date,
+                                   hubAccount: GeminiAccount?,
+                                   hubBuckets: [GeminiLimits.Bucket],
+                                   hubPlan: String?,
+                                   hubObservedAt: Date?,
+                                   cliAccount: GeminiAccount?,
+                                   cliBuckets: [GeminiLimits.Bucket],
+                                   cliObservedAt: Date?,
+                                   didQueryCLI: Bool,
+                                   cliLogAuth: (account: GeminiAccount, at: Date)?,
+                                   wantsCLI: Bool,
+                                   agyx: AgyxQuotaRead? = nil,
+                                   runningCLI: [GeminiAccount] = [],
+                                   latestIDEActivity: Date?,
+                                   latestCLIActivity: Date?) -> GeminiQuotaRead {
         lock.withLock {
-            if startedAt < lastFetchAt, let lastRead { return lastRead }
+            if startedAt < lastFetchAt, cliBuckets.isEmpty, agyx == nil, let lastRead { return lastRead }
             var accounts = lastRead?.accounts ?? GeminiCache.load()
             var cliLimits = lastRead?.cliLimits ?? GeminiCache.loadCLI()
             var dirty = false
-            if !buckets.isEmpty {
-                let previousPlan = accounts.first { $0.account?.key == account?.key }?.plan
-                let limits = GeminiLimits(plan: plan ?? previousPlan, buckets: buckets,
-                                          observedAt: Date(), account: account)
+
+            var agyxLiveKeys: Set<String> = []
+            for limits in agyx?.accounts ?? [] {
+                guard let key = limits.account?.key else { continue }
+                let previousPlan = accounts.first { $0.account?.key == key }?.plan
+                let withPlan = GeminiLimits(plan: limits.plan ?? previousPlan, buckets: limits.buckets,
+                                            observedAt: limits.observedAt, account: limits.account)
+                let merged = GeminiCache.replacing(withPlan, in: accounts)
+                if merged.map(\.observedAt) != accounts.map(\.observedAt) || merged.count != accounts.count {
+                    dirty = true
+                }
+                accounts = merged
+                if Date().timeIntervalSince(limits.observedAt) < agyxLiveWindow { agyxLiveKeys.insert(key) }
+            }
+
+            if !hubBuckets.isEmpty {
+                if let hubAccount, let prev = lastHubAccount, prev != hubAccount {
+                    hubAccountChangedAt = hubObservedAt ?? Date()
+                }
+                if let hubAccount {
+                    lastHubAccount = hubAccount
+                }
+                let previousPlan = accounts.first { $0.account?.key == hubAccount?.key }?.plan
+                let limits = GeminiLimits(plan: hubPlan ?? previousPlan, buckets: hubBuckets,
+                                          observedAt: hubObservedAt ?? Date(), account: hubAccount)
                 accounts = GeminiCache.replacing(limits, in: accounts)
                 dirty = true
             }
+
             if !cliBuckets.isEmpty {
-                let fallbackPlan = accounts.first?.plan ?? cliLimits?.plan
-                cliLimits = GeminiLimits(plan: fallbackPlan, buckets: cliBuckets,
-                                         observedAt: Date(), account: nil)
-                dirty = true
+                if let cliAccount {
+                    lastCLIAccount = cliAccount
+                    let previousPlan = accounts.first { $0.account?.key == cliAccount.key }?.plan
+                    let limits = GeminiLimits(plan: previousPlan, buckets: cliBuckets,
+                                              observedAt: cliObservedAt ?? Date(), account: cliAccount)
+                    accounts = GeminiCache.replacing(limits, in: accounts)
+                    cliLimits = nil
+                    dirty = true
+                } else {
+                    lastCLIAccount = nil
+                    let fallbackPlan = accounts.first?.plan ?? cliLimits?.plan
+                    cliLimits = GeminiLimits(plan: fallbackPlan, buckets: cliBuckets,
+                                             observedAt: cliObservedAt ?? Date(), account: nil)
+                    dirty = true
+                }
+            } else if didQueryCLI {
+                lastCLIAccount = nil
+            } else if !wantsCLI, let hubAccount, cliLogAuth?.account == hubAccount {
+                lastCLIAccount = hubAccount
             }
+
+            let effectiveCLIAccount: GeminiAccount?
+            if let cliAccount {
+                effectiveCLIAccount = cliAccount
+            } else if let keychainAccount = agyx?.keychainAccount,
+                      accounts.contains(where: { $0.account?.key == keychainAccount.key }) {
+                // 直接运行 agy 时使用的账号（钥匙串当前账号）
+                effectiveCLIAccount = keychainAccount
+            } else if wantsCLI, let cachedCLI = lastCLIAccount,
+                      cliLogAuth == nil || cliLogAuth?.account == cachedCLI,
+                      accounts.contains(where: { $0.account?.key == cachedCLI.key }) {
+                effectiveCLIAccount = cachedCLI
+            } else {
+                effectiveCLIAccount = nil
+            }
+
+            var runningKeys = Set(runningCLI.map(\.key))
+            if let key = hubAccount?.key { runningKeys.insert(key) }
+            var liveKeys: Set<String> = agyxLiveKeys.union(runningKeys)
+            if let key = hubAccount?.key { liveKeys.insert(key) }
+            if let key = effectiveCLIAccount?.key { liveKeys.insert(key) }
+
+            let effectiveIDEActivity = [latestIDEActivity, hubAccountChangedAt].compactMap { $0 }.max()
+            let effectiveCLIActivity = [latestCLIActivity, cliLogAuth?.at].compactMap { $0 }.max()
+            let activeKey = resolveActiveKey(hubAccount: hubAccount, cliAccount: effectiveCLIAccount,
+                                             ideActivityAt: effectiveIDEActivity, cliActivityAt: effectiveCLIActivity)
+
             if dirty {
                 GeminiCache.save(accounts, cliLimits: cliLimits)
             }
-            let read = GeminiQuotaRead(accounts: accounts, activeKey: account?.key, cliLimits: cliLimits)
+            let read = GeminiQuotaRead(accounts: accounts, activeKey: activeKey,
+                                       liveKeys: liveKeys, runningKeys: runningKeys, cliLimits: cliLimits)
             lastRead = read
-            lastFetchAt = startedAt
+            lastFetchAt = max(lastFetchAt, startedAt)
             return read
         }
     }
@@ -624,6 +1028,9 @@ enum GeminiLogs {
             paths.append(base.appendingPathComponent("conversation_summaries.db"))
             paths.append(base.appendingPathComponent("conversation_summaries.db-wal"))
             paths.append(base.appendingPathComponent("daemon"))
+            if name == "antigravity-cli" {
+                paths.append(base.appendingPathComponent("log"))
+            }
         }
         return paths
     }

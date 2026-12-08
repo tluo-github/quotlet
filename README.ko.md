@@ -26,6 +26,7 @@ Quotlet는 **Claude Code**, **Codex**, **Antigravity(Gemini)**의 토큰, 세션
 - **사용량 기록 창**: 소스와 기간(오늘, 어제, 7/30/90일, 올해, 전체)으로 필터링. 세 제공자 누적 차트와 평균 속도 선, 프로젝트·모델별 추이, 세션 표(오른쪽 클릭으로 재개 명령 복사), CSV 내보내기를 지원하며 일별 합계는 Mac에 남습니다.
 - **알림**: 기본으로 켜져 있습니다. Claude, Codex, Gemini의 사용률이 90%(80%·95% 선택 가능), 100%, 재설정 후에 알립니다. Claude 추정값도 포함됩니다. macOS 알림 권한을 허용하세요.
 - **선택 사항인 Quotlet Cloud**: GitHub 또는 이메일 인증 코드로 로그인하면 웹 대시보드와 iPhone 앱에서 한도, 세션, 분석을 확인하고 Mac에 원격 명령도 보낼 수 있습니다(아래 참고). 로그인하지 않으면 꺼져 있습니다.
+- **여러 Google 계정을 동시에(agyx)**: 여러 Google AI Pro / Ultra 계정으로 터미널 여러 개에서 동시에 `agy`를 실행하고, 패널에서 계정별 실시간 한도를 확인합니다. 계정 이름은 기본으로 줄여서 표시합니다(아래 참고).
 - **5개 언어 지원**: English, 简体中文, 繁體中文, 日本語, 한국어. 시스템 언어를 따르거나 설정에서 고를 수 있습니다. 화면 모드는 라이트·다크·자동.
 - 새로 고침 주기 설정과 HTTP 프록시를 지원하며, Anthropic에 연결할 수 없으면 프록시 설정을 안내합니다.
 
@@ -49,6 +50,38 @@ Quotlet는 **Claude Code**, **Codex**, **Antigravity(Gemini)**의 토큰, 세션
   <img src="docs/ios-sessions-ko.png" width="32%" alt="iPhone 앱: 세션">
   <img src="docs/ios-commands-ko.png" width="32%" alt="iPhone 앱: 원격 명령">
 </p>
+
+## 여러 Google 계정: agyx
+
+Google AI Pro / Ultra 계정이 여러 개인가요? 이 저장소에 포함된 명령줄 도구 **agyx**를 쓰면 터미널 여러 개에서 서로 다른 계정으로 Antigravity CLI(`agy`)를 **동시에** 실행할 수 있고, Quotlet 패널에 계정별 실시간 한도가 함께 표시됩니다.
+
+- **여러 계정을 동시에**: `agy --profile=work`와 `agy --profile=home`을 두 터미널에서 동시에 실행해도 서로 영향을 주지 않습니다. `/logout` 후 브라우저에서 다시 로그인할 필요가 없습니다.
+- **계정마다 한 번만 로그인**: 어떤 이름을 처음 쓰면 agy가 브라우저를 열어 로그인을 요청합니다. 로그인하면 agyx가 토큰을 macOS 키체인에 저장하므로(평문 파일에는 쓰지 않음), 이후 전환할 때는 브라우저가 필요 없습니다.
+- **Quotlet에서 모든 계정 표시**: agyx를 설치하면 Quotlet이 `agyx usage --json`으로 계정별 5시간·주간 한도를 모아 모두 실시간으로 표시합니다. agyx가 없어도 Quotlet은 이전과 똑같이 동작합니다.
+- **계정 이름 줄여 표시**: 패널의 Google 계정은 기본으로 `ale•••te`처럼 표시되어 스크린샷이나 화면 공유 때 계정이 드러나지 않습니다. 설정에서 「Google 계정 전체 표시」를 켜면 전체 이름이 보입니다.
+- **프록시 설정 내장**: 기본값은 `http://127.0.0.1:7890`입니다. `agyx proxy set <주소>`로 바꾸고 `agyx proxy off`로 끕니다.
+
+설치(현재는 소스에서 빌드):
+
+```bash
+git clone https://github.com/tluo-github/quotlet.git && cd quotlet
+swift build -c release --product agyx
+cp .build/release/agyx ~/.local/bin/
+# 선택 사항: agy 명령에서 --profile을 바로 쓰기(~/.zshrc에 추가)
+agy() { agyx agy "$@" }
+```
+
+사용법:
+
+```bash
+agy --profile=work      # 처음에는 브라우저에서 로그인하면 자동 저장
+agy --profile=home -c   # 나머지 인수는 그대로 agy에 전달
+agyx list               # 저장된 계정(*는 키체인의 현재 계정, 즉 agy를 그냥 실행할 때 쓰는 계정)
+agyx usage              # 모든 계정의 한도(90초 캐시, --refresh로 강제 새로 고침)
+agyx save 이름          # 현재 로그인을 "이름"으로 저장, agyx rm 이름 으로 삭제
+```
+
+> 작동 방식: agy는 시작할 때 키체인에서 로그인 토큰을 한 번만 읽고, 이후에는 메모리에서 자동으로 갱신합니다. agyx는 agy를 시작하기 직전에 선택한 계정의 토큰을 키체인에 써 두므로 이미 열려 있는 창에는 영향이 없습니다. 한도를 조회할 때는 계정을 차례로 바꿔 `agy usage --json`을 실행한 뒤 키체인을 원래대로 돌려놓습니다. agy의 현재 동작에 의존하므로 agy가 크게 업데이트되면 agyx도 업데이트가 필요할 수 있습니다.
 
 ## 요구 사항
 

@@ -245,7 +245,17 @@ actor SessionScanner {
         }
         geminiCache = fresh
         let parsed = fresh.values.map(\.stats)
-        let quota = await GeminiAPI.fetchQuota(force: forceQuota)
+        let latestIDEActivity = fresh.values
+            .filter { !$0.stats.isCLI }
+            .map { $0.stats.lastActivityAt ?? $0.mtime }
+            .max()
+        let latestCLIActivity = fresh.values
+            .filter { $0.stats.isCLI }
+            .map { $0.stats.lastActivityAt ?? $0.mtime }
+            .max()
+        let quota = await GeminiAPI.fetchQuota(force: forceQuota,
+                                               latestIDEActivity: latestIDEActivity,
+                                               latestCLIActivity: latestCLIActivity)
         let result = GeminiLogs.build(parsed, metas: metas, cutoff: cutoff, limits: quota.primary)
         return (result.sessions, result.messages, quota, parsed.compactMap(\.activity))
     }

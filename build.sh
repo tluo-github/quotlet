@@ -34,7 +34,7 @@ build_app() {   # build_app <dest_app_path> [arch]
         args+=(--arch "$arch")
     fi
 
-    swift build "${args[@]}"
+    swift build "${args[@]}" --product "$APP_NAME"
     local bin_dir
     bin_dir=$(swift build "${args[@]}" --show-bin-path)
     local bin="$bin_dir/$APP_NAME"

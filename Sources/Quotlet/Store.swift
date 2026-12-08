@@ -10,6 +10,10 @@ struct GeminiAccountQuota: Identifiable {
     let observedAt: Date
     let limits: [LimitItem]
     let isCurrent: Bool
+    /// 本机实时刷新中（例如 IDE 与 CLI 同时登录了不同账号时，另一端也在实时更新、不应标记过期）。
+    var isLive: Bool = false
+    /// 有 agy 进程正在用这个账号，或桌面端 Antigravity 当前登录（显示绿点）
+    var isRunning: Bool = false
     /// 非 nil 表示该账号额度来自其他 Mac / Windows 上报的云端快照
     var sharedDeviceName: String? = nil
 }
@@ -322,36 +326,47 @@ final class Store: ObservableObject {
                 extraKeys.formUnion(remoteKeys)
                 if extraKeys.count <= 1 && remoteKeys.isEmpty { return [] }
                 let cliRow = GeminiAccountQuota(id: "agy-cli", name: "Antigravity CLI", plan: cli.planTitle,
-                                                observedAt: cli.observedAt, limits: cli.limitItems(now: now), isCurrent: true)
-                let otherRows = resolveGeminiAccountRows(keys: extraKeys, localAccounts: localAccounts, activeKey: nil, now: now)
+                                                observedAt: cli.observedAt, limits: cli.limitItems(now: now),
+                                                isCurrent: true, isLive: true)
+                let otherRows = resolveGeminiAccountRows(keys: extraKeys, localAccounts: localAccounts,
+                                                         activeKey: nil, liveKeys: quota.liveKeys,
+                                                         runningKeys: quota.runningKeys, now: now)
                 return [cliRow] + otherRows
             }
         }
         var keys = Set(localAccounts.compactMap { $0.account?.key })
         if let activeKey = quota.activeKey { keys.insert(activeKey) }
+        keys.formUnion(quota.liveKeys)
         // 始终合并其他机器（另一台 Mac / Windows）上报的 Google 账号，任意设备都能看到全部账号额度
         keys.formUnion(remoteKeys)
-        return resolveGeminiAccountRows(keys: keys, localAccounts: localAccounts, activeKey: quota.activeKey, now: now)
+        return resolveGeminiAccountRows(keys: keys, localAccounts: localAccounts,
+                                        activeKey: quota.activeKey, liveKeys: quota.liveKeys,
+                                        runningKeys: quota.runningKeys, now: now)
     }
 
-    private func resolveGeminiAccountRows(keys: Set<String>, localAccounts: [GeminiLimits], activeKey: String?, now: Date) -> [GeminiAccountQuota] {
+    private func resolveGeminiAccountRows(keys: Set<String>, localAccounts: [GeminiLimits],
+                                          activeKey: String?, liveKeys: Set<String>,
+                                          runningKeys: Set<String> = [], now: Date) -> [GeminiAccountQuota] {
         keys.compactMap { key -> GeminiAccountQuota? in
             let cached = localAccounts.first { $0.account?.key == key }
             let current = key == activeKey
+            let live = current || liveKeys.contains(key)
             let shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
                                                  localLimits: cached?.limitItems(now: now) ?? [], now: now)
             if let shared, let name = cached?.account?.name ?? shared.account_name ?? Optional(String(key.prefix(8))) {
-                return GeminiAccountQuota(id: key, name: name, plan: shared.plan, observedAt: shared.observedAt,
-                                          limits: shared.limitItems(now: now, preserveObserved: !current),
-                                          isCurrent: current,
+                return GeminiAccountQuota(id: key, name: accountDisplayName(name), plan: shared.plan, observedAt: shared.observedAt,
+                                          limits: shared.limitItems(now: now, preserveObserved: !live),
+                                          isCurrent: current, isLive: live,
+                                          isRunning: runningKeys.contains(key),
                                           sharedDeviceName: shared.device_name ?? "Mac")
             }
             guard let cached, let name = cached.account?.name else { return nil }
-            return GeminiAccountQuota(id: key, name: name, plan: cached.planTitle, observedAt: cached.observedAt,
-                                      limits: cached.limitItems(now: now, preserveObserved: !current),
-                                      isCurrent: current)
+            return GeminiAccountQuota(id: key, name: accountDisplayName(name), plan: cached.planTitle, observedAt: cached.observedAt,
+                                      limits: cached.limitItems(now: now, preserveObserved: !live),
+                                      isCurrent: current, isLive: live, isRunning: runningKeys.contains(key))
         }.sorted {
             if $0.isCurrent != $1.isCurrent { return $0.isCurrent }
+            if $0.isLive != $1.isLive { return $0.isLive }
             if $0.observedAt != $1.observedAt { return $0.observedAt > $1.observedAt }
             return $0.id < $1.id
         }
@@ -378,6 +393,7 @@ final class Store: ObservableObject {
         language = d.string(forKey: "language") ?? ""
         appearance = d.string(forKey: "appearance") ?? ""
         menuBarStyle = d.string(forKey: "menuBarStyle") ?? "full"
+        showFullAccountNames = d.bool(forKey: "showFullAccountNames")
         menuBarSource = d.string(forKey: "menuBarSource").flatMap(Source.init(rawValue:)) ?? .claude
         let initialAppearance = appearance
         DispatchQueue.main.async { Self.applyAppearance(initialAppearance) }
@@ -443,6 +459,15 @@ final class Store: ObservableObject {
     /// 状态栏样式："full" = 5h 41% 周 62%，"compact" = 41% 62%
     @Published var menuBarStyle: String {
         didSet { UserDefaults.standard.set(menuBarStyle, forKey: "menuBarStyle") }
+    }
+
+    /// 是否显示完整的 Google 账号名；默认缩略（ale•••te），截图和共享屏幕时不暴露账号
+    @Published var showFullAccountNames: Bool {
+        didSet { UserDefaults.standard.set(showFullAccountNames, forKey: "showFullAccountNames") }
+    }
+
+    private func accountDisplayName(_ name: String) -> String {
+        showFullAccountNames ? name : GeminiAccount.maskedName(name)
     }
 
     @Published var menuBarSource: Source {
@@ -593,12 +618,21 @@ final class Store: ObservableObject {
             if let c = snap.codexLimits {
                 Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: Date()))
             }
-            if let g = snap.geminiLimits {
+            let liveGemini = snap.geminiQuota.accounts.filter {
+                guard let key = $0.account?.key else { return false }
+                return key == snap.geminiQuota.activeKey || snap.geminiQuota.liveKeys.contains(key)
+            }
+            if !liveGemini.isEmpty {
+                for g in liveGemini {
+                    HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
+                                               at: g.observedAt, accountKey: g.account?.key)
+                }
+            } else if let g = snap.geminiLimits {
                 HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
                                            at: g.observedAt, accountKey: g.account?.key)
-                if g.account == nil || g.account?.key == snap.geminiQuota.activeKey {
-                    Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()), account: g.account)
-                }
+            }
+            if let g = snap.geminiLimits, g.account == nil || g.account?.key == snap.geminiQuota.activeKey {
+                Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()), account: g.account)
             }
             CloudSync.shared.localUpdated(snap)   // 演示模式下 CloudSync 自己不上报
             RemoteCommandManager.shared.localUpdated(snap)
