@@ -67,7 +67,7 @@ build_app() {   # build_app <dest_app_path> [arch]
 
 notarize() {   # notarize <file>   (retries: the upload sometimes times out on slow networks)
     local log_file
-    log_file=$(mktemp /tmp/quotlet-notary.XXXXXX.log)
+    log_file=$(mktemp /tmp/quotlet-notary.XXXXXX)
     for attempt in 1 2 3; do
         echo "Notarizing $1 (attempt $attempt, usually takes a few minutes) ..."
         if xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --timeout 20m 2>&1 | tee "$log_file" \
