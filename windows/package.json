@@ -1,6 +1,6 @@
 {
   "name": "quotlet-windows",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "type": "module",
   "description": "Quotlet for Windows — Claude, Codex, and Gemini usage limits, multi-account sync, and live tok/s in the system tray.",

@@ -297,6 +297,11 @@ final class Store: ObservableObject {
     private let scanner = SessionScanner()
     private var logWatcher: SessionLogWatcher?
     private var pendingLocalRefresh = false
+    /// 独立于本地日志扫描的 Gemini 额度拉取状态，避免 `agyx usage`（最长 75 秒）阻塞实时日志和速度刷新。
+    private var isFetchingGeminiQuota = false
+    private var pendingGeminiQuotaRefresh = false
+    private var pendingGeminiQuotaForce = false
+    private var rawLocal: LocalSnapshot?
     /// 本机日志读最近多少天（会话列表、今天、按小时的图用；更早的历史看 HistoryStore 的每日汇总）
     static let scanDays = 31
 
@@ -604,11 +609,13 @@ final class Store: ObservableObject {
     func refreshLocal(forceGeminiQuota: Bool = false) {
         guard !isScanning else {
             pendingLocalRefresh = true
+            if forceGeminiQuota { refreshGeminiQuota(force: true) }
             return
         }
         isScanning = true
         Task {
-            let snap = await scanner.scan(days: Self.scanDays, forceGeminiQuota: forceGeminiQuota)
+            let snap = await scanner.scan(days: Self.scanDays)
+            rawLocal = snap
             local = Demo.enabled ? Demo.anonymize(snap) : snap
             isScanning = false
             if let displayed = displayedClaudeUsage(now: Date()) { Notifier.shared.evaluate(displayed) }
@@ -618,28 +625,65 @@ final class Store: ObservableObject {
             if let c = snap.codexLimits {
                 Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: Date()))
             }
-            let liveGemini = snap.geminiQuota.accounts.filter {
-                guard let key = $0.account?.key else { return false }
-                return key == snap.geminiQuota.activeKey || snap.geminiQuota.liveKeys.contains(key)
-            }
-            if !liveGemini.isEmpty {
-                for g in liveGemini {
-                    HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
-                                               at: g.observedAt, accountKey: g.account?.key)
-                }
-            } else if let g = snap.geminiLimits {
-                HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
-                                           at: g.observedAt, accountKey: g.account?.key)
-            }
-            if let g = snap.geminiLimits, g.account == nil || g.account?.key == snap.geminiQuota.activeKey {
-                Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()), account: g.account)
-            }
             CloudSync.shared.localUpdated(snap)   // 演示模式下 CloudSync 自己不上报
             RemoteCommandManager.shared.localUpdated(snap)
+            refreshGeminiQuota(force: forceGeminiQuota,
+                               latestIDEActivity: snap.geminiLatestIDEActivity,
+                               latestCLIActivity: snap.geminiLatestCLIActivity)
             if pendingLocalRefresh {
                 pendingLocalRefresh = false
                 refreshLocal()
             }
+        }
+    }
+
+    private func refreshGeminiQuota(force: Bool, latestIDEActivity: Date? = nil, latestCLIActivity: Date? = nil) {
+        if isFetchingGeminiQuota {
+            pendingGeminiQuotaRefresh = true
+            if force { pendingGeminiQuotaForce = true }
+            return
+        }
+        isFetchingGeminiQuota = true
+        Task {
+            let ideAt = latestIDEActivity ?? rawLocal?.geminiLatestIDEActivity
+            let cliAt = latestCLIActivity ?? rawLocal?.geminiLatestCLIActivity
+            let quota = await GeminiAPI.fetchQuota(force: force,
+                                                   latestIDEActivity: ideAt,
+                                                   latestCLIActivity: cliAt)
+            isFetchingGeminiQuota = false
+            applyGeminiQuota(quota)
+            if pendingGeminiQuotaRefresh {
+                let nextForce = pendingGeminiQuotaForce
+                pendingGeminiQuotaRefresh = false
+                pendingGeminiQuotaForce = false
+                refreshGeminiQuota(force: nextForce)
+            }
+        }
+    }
+
+    private func applyGeminiQuota(_ quota: GeminiQuotaRead) {
+        if var snap = rawLocal {
+            snap.geminiQuota = quota
+            snap.geminiLimits = quota.primary
+            rawLocal = snap
+            local = Demo.enabled ? Demo.anonymize(snap) : snap
+            CloudSync.shared.localUpdated(snap)
+        }
+        let liveGemini = quota.accounts.filter {
+            guard let key = $0.account?.key else { return false }
+            return key == quota.activeKey || quota.liveKeys.contains(key)
+        }
+        if !liveGemini.isEmpty {
+            for g in liveGemini {
+                HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
+                                           at: g.observedAt, accountKey: g.account?.key)
+            }
+        } else if let g = quota.primary {
+            HistoryStore.shared.record(provider: "gemini", items: g.limitItems(now: g.observedAt),
+                                       at: g.observedAt, accountKey: g.account?.key)
+        }
+        if let g = quota.primary, g.account == nil || g.account?.key == quota.activeKey {
+            Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: Date()), account: g.account)
         }
     }
 

@@ -102,6 +102,9 @@ struct LocalSnapshot {
     var antigravityCLIPath: String? = nil
 
     var liveActivities: [LiveActivity] = []
+    /// 本机日志里最近一次 IDE / CLI 会话活动时间，供独立异步刷新 Gemini 额度时判断主账号。
+    var geminiLatestIDEActivity: Date? = nil
+    var geminiLatestCLIActivity: Date? = nil
 
     static let empty = LocalSnapshot(sessions: [], messages: [])
 
@@ -217,20 +220,24 @@ actor SessionScanner {
     private var codexCache: [String: (mtime: Date, size: Int, stats: CodexFile)] = [:]
     private var geminiCache: [String: (mtime: Date, size: Int, stats: GeminiFile)] = [:]
 
-    func scan(days: Int = 31, forceGeminiQuota: Bool = false) async -> LocalSnapshot {
+    func scan(days: Int = 31) -> LocalSnapshot {
         let claude = scanClaude(days: days)
         let codex = scanCodex(days: days)
-        let gemini = await scanGemini(days: days, forceQuota: forceGeminiQuota)
+        let gemini = scanGemini(days: days)
         var sessions = claude.sessions + codex.sessions + gemini.sessions
         var messages = claude.messages + codex.messages + gemini.messages
         sessions.sort { $0.end > $1.end }
         messages.sort { $0.ts < $1.ts }
-        return LocalSnapshot(sessions: sessions, messages: messages, codexLimits: codex.limits, geminiLimits: gemini.quota.primary, geminiQuota: gemini.quota,
+        let quota = GeminiAPI.cachedQuota()
+        return LocalSnapshot(sessions: sessions, messages: messages, codexLimits: codex.limits,
+                             geminiLimits: quota.primary, geminiQuota: quota,
                              antigravityCLIPath: CLICapabilityProber.findExecutable(named: "agy"),
-                             liveActivities: claude.liveActivities + codex.activities + gemini.activities)
+                             liveActivities: claude.liveActivities + codex.activities + gemini.activities,
+                             geminiLatestIDEActivity: gemini.latestIDEActivity,
+                             geminiLatestCLIActivity: gemini.latestCLIActivity)
     }
 
-    private func scanGemini(days: Int, forceQuota: Bool) async -> (sessions: [SessionSummary], messages: [MessageUsage], quota: GeminiQuotaRead, activities: [LiveActivity]) {
+    private func scanGemini(days: Int) -> (sessions: [SessionSummary], messages: [MessageUsage], activities: [LiveActivity], latestIDEActivity: Date?, latestCLIActivity: Date?) {
         let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
         let files = GeminiLogs.files(modifiedAfter: cutoff)
         let metas = GeminiLogs.conversationMetas()
@@ -253,11 +260,8 @@ actor SessionScanner {
             .filter { $0.stats.isCLI }
             .map { $0.stats.lastActivityAt ?? $0.mtime }
             .max()
-        let quota = await GeminiAPI.fetchQuota(force: forceQuota,
-                                               latestIDEActivity: latestIDEActivity,
-                                               latestCLIActivity: latestCLIActivity)
-        let result = GeminiLogs.build(parsed, metas: metas, cutoff: cutoff, limits: quota.primary)
-        return (result.sessions, result.messages, quota, parsed.compactMap(\.activity))
+        let result = GeminiLogs.build(parsed, metas: metas, cutoff: cutoff, limits: nil)
+        return (result.sessions, result.messages, parsed.compactMap(\.activity), latestIDEActivity, latestCLIActivity)
     }
 
     private func scanCodex(days: Int) -> (sessions: [SessionSummary], messages: [MessageUsage], limits: CodexLimits?, activities: [LiveActivity]) {

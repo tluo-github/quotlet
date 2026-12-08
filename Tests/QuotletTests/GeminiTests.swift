@@ -279,6 +279,58 @@ final class GeminiTests: XCTestCase {
         XCTAssertNil(parsed.messages[1].duration)
     }
 
+    func testMultiToolPlannerResponseUsesLastGenericTimestampAndIgnoresLaterSystemMessage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("transcript.jsonl")
+        let content = """
+        {"step_index":0,"type":"USER_INPUT","created_at":"2026-12-07T10:15:00Z","content":"Write files"}
+        {"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-07T10:15:03Z","model":"gemini-4-neon-high","input_tokens":2000,"output_tokens":30028,"tool_calls":[{"name":"update_steps"},{"name":"write_file"},{"name":"write_file"}]}
+        {"step_index":2,"type":"GENERIC","created_at":"2026-12-07T10:15:27Z","content":"OK"}
+        {"step_index":3,"type":"GENERIC","created_at":"2026-12-07T10:16:28Z","content":"Created file."}
+        {"step_index":4,"type":"GENERIC","created_at":"2026-12-07T10:18:38Z","content":"Created file."}
+        {"step_index":5,"type":"PLANNER_RESPONSE","created_at":"2026-12-07T10:20:00Z","model":"gemini-4-neon-high","input_tokens":1000,"output_tokens":600,"tool_calls":[{"name":"run_command"},{"name":"run_command"}]}
+        {"step_index":6,"type":"GENERIC","created_at":"2026-12-07T10:20:04Z","content":"ok"}
+        {"step_index":7,"type":"GENERIC","created_at":"2026-12-07T10:20:06Z","content":"running"}
+        {"step_index":8,"type":"SYSTEM_MESSAGE","created_at":"2026-12-07T10:20:26Z","content":"background done"}
+        {"step_index":9,"type":"PLANNER_RESPONSE","created_at":"2026-12-07T10:21:00Z","model":"gemini-4-neon-high","input_tokens":1000,"output_tokens":400,"tool_calls":[{"name":"read_file"},{"name":"read_file"},{"name":"read_file"}]}
+        {"step_index":10,"type":"GENERIC","created_at":"2026-12-07T10:21:03Z","content":"f1"}
+        {"step_index":11,"type":"GENERIC","created_at":"2026-12-07T10:21:08Z","content":"f2"}
+        {"step_index":12,"type":"SYSTEM_MESSAGE","created_at":"2026-12-07T10:21:30Z","content":"late notice"}
+        {"step_index":13,"type":"USER_INPUT","created_at":"2026-12-07T10:21:40Z","content":"next"}
+        {"step_index":14,"type":"PLANNER_RESPONSE","created_at":"2026-12-07T10:22:00Z","model":"gemini-4-neon-high","input_tokens":500,"output_tokens":200,"tool_calls":[{"name":"run_command"}]}
+        {"step_index":15,"type":"ERROR_MESSAGE","created_at":"2026-12-07T10:22:05Z","content":"failed"}
+        {"step_index":16,"type":"PLANNER_RESPONSE","created_at":"2026-12-07T10:23:00Z","model":"gemini-4-neon-high","input_tokens":500,"output_tokens":500,"tool_calls":[{"name":"write_file"},{"name":"write_file"}]}
+        {"step_index":17,"type":"GENERIC","created_at":"2026-12-07T10:23:10Z","content":"first"}
+        {"step_index":18,"type":"GENERIC","created_at":"2026-12-07T10:40:00Z","content":"too late"}
+        """
+        try content.write(to: file, atomically: true, encoding: .utf8)
+
+        let parsed = GeminiLogs.parse(url: file, id: "conv-multi-tool")
+        XCTAssertEqual(parsed.messages.count, 5)
+
+        // 1) 3 个工具流式输出：结束时间应取第 3 条 GENERIC（10:18:38 - 10:15:03 = 215s），而不是首条 24s
+        XCTAssertEqual(parsed.messages[0].duration ?? -1, 215.0, accuracy: 0.01)
+        XCTAssertEqual(parsed.messages[0].ts, SessionScanner.date("2026-12-07T10:18:38Z"))
+
+        // 2) 2 个工具已收齐 GENERIC（6s），20 秒后的后台任务 SYSTEM_MESSAGE 不能拉长耗时
+        XCTAssertEqual(parsed.messages[1].duration ?? -1, 6.0, accuracy: 0.01)
+        XCTAssertEqual(parsed.messages[1].ts, SessionScanner.date("2026-12-07T10:20:06Z"))
+
+        // 3) 预期 3 个工具但只收到 2 个 GENERIC：后续 SYSTEM_MESSAGE 同样不能污染耗时
+        XCTAssertEqual(parsed.messages[2].duration ?? -1, 8.0, accuracy: 0.01)
+        XCTAssertEqual(parsed.messages[2].ts, SessionScanner.date("2026-12-07T10:21:08Z"))
+
+        // 4) 未收到任何 GENERIC 直接报错时，回退使用 ERROR_MESSAGE 的时间结算
+        XCTAssertEqual(parsed.messages[3].duration ?? -1, 5.0, accuracy: 0.01)
+
+        // 5) 后续 GENERIC 超出合理耗时上限（>900s）时应清空耗时，不能保留前一个工具的虚假短耗时
+        XCTAssertNil(parsed.messages[4].duration)
+        XCTAssertEqual(parsed.messages[4].ts, SessionScanner.date("2026-12-07T10:23:00Z"))
+    }
+
     func testAdviceRecommendsGeminiWhenClaudeAndCodexAreTight() {
         let now = Date()
         let reset = now.addingTimeInterval(3600)

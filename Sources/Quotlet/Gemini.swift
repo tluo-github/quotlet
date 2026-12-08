@@ -776,6 +776,14 @@ enum GeminiAPI {
         return read
     }
 
+    /// 返回内存中最近一次拉取的 Gemini 额度（首次启动尚未拉取时回退磁盘缓存），不发起 RPC 或子进程。
+    static func cachedQuota() -> GeminiQuotaRead {
+        lock.withLock {
+            if let lastRead { return lastRead }
+            return GeminiQuotaRead(accounts: GeminiCache.load(), cliLimits: GeminiCache.loadCLI())
+        }
+    }
+
     /// 向本地 language_server 查询配额快照和套餐信息；桌面端未运行、或 agy CLI 登录了不同账号时也同步查询 `agy usage --json`。
     static func fetchQuota(force: Bool = false,
                            latestIDEActivity: Date? = nil,
@@ -1164,14 +1172,15 @@ enum GeminiLogs {
 
     /// 解析单个 transcript.jsonl 文件。
     /// transcript.jsonl 中 PLANNER_RESPONSE 的 created_at 为模型开始生成的时间；
-    /// 当它触发工具调用（tool_calls）时，紧接着的下一条非 USER_INPUT 步骤（如 GENERIC）的 created_at
-    /// 即为本次模型生成完成的时间，差值即为真实回复耗时。
+    /// 当它触发工具调用（tool_calls）时，模型会按顺序流式输出每个工具调用并依次生成对应的 GENERIC 步骤，
+    /// 因而本轮生成的结束时间取同批最后一条 GENERIC（最多匹配 tool_calls 数量）的 created_at；
+    /// 若中途未出现任何 GENERIC 就跳到下一步骤，再回退用该步骤的 created_at 结算。
     static func parse(url: URL, id: String, isCLI: Bool = false) -> GeminiFile {
         var f = GeminiFile(id: id, isCLI: isCLI)
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return f }
 
-        // 上一条等待结算完成时间的 PLANNER_RESPONSE（下标, 开始时间, 是否含 tool_calls）
-        var pendingPlanner: (index: Int, start: Date, hasToolCalls: Bool)?
+        // 上一条等待结算完成时间的 PLANNER_RESPONSE（下标, 开始时间, 预期工具数, 已见 GENERIC 数, 最晚 GENERIC 时间）
+        var pendingPlanner: (index: Int, start: Date, expectedTools: Int, seenGenerics: Int, lastEnd: Date?)?
         var activity = LiveActivity(id: url.path, source: .gemini)
 
         func contains(_ p: UnsafeRawPointer, _ len: Int, _ n: [UInt8]) -> Bool {
@@ -1185,8 +1194,8 @@ enum GeminiLogs {
             if contains(p, len, nPlanner) {
                 guard let d = json(p, len),
                       let ts = SessionScanner.date(d["created_at"]) else { return }
-                // 若上条是带工具调用的 PLANNER_RESPONSE，此处可能跳过中间步骤直接进入下一轮
-                if let prev = pendingPlanner, prev.hasToolCalls {
+                // 若上条是带工具调用的 PLANNER_RESPONSE 且尚未见到任何 GENERIC，用下一轮开始时间兜底结算
+                if let prev = pendingPlanner, prev.expectedTools > 0, prev.seenGenerics == 0 {
                     if let dur = SessionScanner.sane(ts.timeIntervalSince(prev.start)) {
                         f.messages[prev.index].ts = ts
                         f.messages[prev.index].duration = dur
@@ -1198,8 +1207,8 @@ enum GeminiLogs {
                 let model = d["model"] as? String ?? f.model ?? "gemini"
                 f.model = model
                 activity.model = model
-                let hasTools = (d["tool_calls"] as? [Any])?.isEmpty == false
-                activity.update(hasTools ? .tools : .idle, at: ts)
+                let toolCount = (d["tool_calls"] as? [Any])?.count ?? 0
+                activity.update(toolCount > 0 ? .tools : .idle, at: ts)
                 func int(_ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
                 let input = int("input_tokens")
                 let output = int("output_tokens")
@@ -1208,7 +1217,9 @@ enum GeminiLogs {
                     let tokens = TokenCount(input: input, output: output, cacheRead: cacheRead, cacheWrite: 0)
                     let idx = f.messages.count
                     f.messages.append(MessageUsage(ts: ts, model: model, tokens: tokens, source: .gemini, duration: nil))
-                    pendingPlanner = (idx, ts, hasTools)
+                    if toolCount > 0 {
+                        pendingPlanner = (idx, ts, toolCount, 0, nil)
+                    }
                 }
             } else if contains(p, len, nUserInput) {
                 // 用户输入前的等待包含人工阅读时间，不计入上一条回复的生成耗时
@@ -1223,18 +1234,31 @@ enum GeminiLogs {
                     if !cleaned.isEmpty { f.firstPrompt = cleaned }
                 }
             } else {
-                // GENERIC（工具执行）/ ERROR_MESSAGE / SYSTEM_MESSAGE 等步骤的 created_at 可结算上一条 PLANNER_RESPONSE 的结束时间
+                // GENERIC（工具执行）按流式生成顺序依次落盘：用同轮最后一条 GENERIC（最多匹配 expectedTools）的 created_at 结算耗时；
+                // ERROR_MESSAGE / SYSTEM_MESSAGE 等仅在尚未收到任何 GENERIC 时作为兜底，避免后台任务完成通知等后续事件拉长耗时。
                 if let ts = quickCreatedAt(p, len) {
                     f.lastActivityAt = ts
-                    if let prev = pendingPlanner, prev.hasToolCalls {
+                    if contains(p, len, nGeneric) {
+                        if var prev = pendingPlanner, prev.expectedTools > 0 {
+                            prev.seenGenerics += 1
+                            let end = prev.lastEnd.map { max($0, ts) } ?? ts
+                            prev.lastEnd = end
+                            if let dur = SessionScanner.sane(end.timeIntervalSince(prev.start)) {
+                                f.messages[prev.index].ts = end
+                                f.messages[prev.index].duration = dur
+                            } else {
+                                f.messages[prev.index].ts = prev.start
+                                f.messages[prev.index].duration = nil
+                            }
+                            pendingPlanner = prev.seenGenerics < prev.expectedTools ? prev : nil
+                        }
+                        activity.update(.generating, at: ts)
+                    } else if let prev = pendingPlanner, prev.expectedTools > 0, prev.seenGenerics == 0 {
                         if let dur = SessionScanner.sane(ts.timeIntervalSince(prev.start)) {
                             f.messages[prev.index].ts = ts
                             f.messages[prev.index].duration = dur
                         }
                         pendingPlanner = nil
-                    }
-                    if contains(p, len, nGeneric) {
-                        activity.update(.generating, at: ts)
                     }
                 }
             }

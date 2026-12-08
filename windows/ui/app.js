@@ -507,7 +507,7 @@ function renderSettingsTab(p) {
       </div>
     </div>
 
-    <div class="muted" style="font-size:10.5px;text-align:center">Quotlet for Windows v${esc(p.app_version || '0.10.0')}</div>`
+    <div class="muted" style="font-size:10.5px;text-align:center">Quotlet for Windows v${esc(p.app_version || '0.10.1')}</div>`
 }
 
 function render() {
@@ -515,7 +515,7 @@ function render() {
   const root = document.getElementById('app')
   if (!root) return
   const p = uiState.payload || {
-    now: Date.now(), last_updated: Date.now(), app_version: '0.10.0',
+    now: Date.now(), last_updated: Date.now(), app_version: '0.10.1',
     claude: { limits: [] }, codex: { limits: [] }, gemini_accounts: [], gemini_fallback_limits: [],
     today: { tokens: {}, requests: 0, by_model: [] }, sessions: [], daily_rows: [], device_count: 1,
   }
