@@ -6,3 +6,8 @@ dist/
 xcuserdata/
 __pycache__/
 *.pyc
+
+# Windows (Tauri) build output
+windows/node_modules/
+windows/dist/
+windows/src-tauri/target/
