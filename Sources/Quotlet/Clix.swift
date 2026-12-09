@@ -61,4 +61,21 @@ enum Clix {
                                  limits: limits, error: item["error"] as? String)
         }
     }
+
+    /// 需要单独成行的额外档案：和主账号（default）同一邮箱的不算，几个档案邮箱相同时只留名字排在前面的。
+    /// 同一个 Claude 账号登录到多个档案时额度本来就共用，分成几行只会显示出刷新时间不同的数字。
+    static func distinctExtraAccounts(_ accounts: [ClaudeAccount]) -> [ClaudeAccount] {
+        func key(_ email: String?) -> String? {
+            guard let email = email?.trimmingCharacters(in: .whitespaces).lowercased(), !email.isEmpty else { return nil }
+            return email
+        }
+        var seen = Set<String>()
+        if let main = key(accounts.first(where: \.isDefault)?.email) { seen.insert(main) }
+        return accounts.filter { !$0.isDefault }
+            .sorted { $0.profile < $1.profile }
+            .filter { account in
+                guard let email = key(account.email) else { return true }  // 还没登录的档案照常显示
+                return seen.insert(email).inserted
+            }
+    }
 }

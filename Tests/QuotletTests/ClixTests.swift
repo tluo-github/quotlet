@@ -32,4 +32,20 @@ final class ClixTests: XCTestCase {
         XCTAssertNil(Clix.parseClaude(from: Data(#"{"claude":{"accounts":[]}}"#.utf8)), "必须带 clix_version")
         XCTAssertNil(Clix.parseClaude(from: Data("hello".utf8)))
     }
+
+    func testHidesProfilesOfTheSameAccount() {
+        func account(_ profile: String, _ email: String?) -> Clix.ClaudeAccount {
+            Clix.ClaudeAccount(profile: profile, email: email, plan: "pro", observedAt: nil, limits: [], error: nil)
+        }
+        let accounts = [account("default", "alexanderwhite@example.com"),
+                        account("zz-copy", "bettychen2024@example.com"),
+                        account("same", "AlexanderWhite@Example.com"),
+                        account("work", "bettychen2024@example.com"),
+                        account("new", nil)]
+        XCTAssertEqual(Clix.distinctExtraAccounts(accounts).map(\.profile), ["new", "work"],
+                       "和主账号同邮箱的不显示；同邮箱的档案只留名字靠前的；未登录的照常显示")
+        XCTAssertTrue(Clix.distinctExtraAccounts([account("default", "alexanderwhite@example.com"),
+                                                  account("luotao", "alexanderwhite@example.com")]).isEmpty,
+                      "额外档案都是主账号时按单账号显示")
+    }
 }

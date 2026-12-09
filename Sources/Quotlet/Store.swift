@@ -587,9 +587,9 @@ final class Store: ObservableObject {
     }
 
     /// Claude 有 clix 档案时的多账号行：主账号（Quotlet 自己拉取的额度）在前，其余档案按名字排。
-    /// 没有额外档案时返回空，面板照旧按单账号显示。
+    /// 没有额外档案（或额外档案都是主账号同一个账号）时返回空，面板照旧按单账号显示。
     func claudeAccountQuotas(now: Date) -> [AccountQuota] {
-        let extras = claudeClixAccounts.filter { !$0.isDefault }
+        let extras = Clix.distinctExtraAccounts(claudeClixAccounts)
         guard !extras.isEmpty else { return [] }
         func planTitle(_ plan: String?) -> String? { plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() } }
         let main = displayedClaudeUsage(now: now)
