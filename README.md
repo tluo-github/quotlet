@@ -28,7 +28,7 @@ Quotlet tracks **Claude Code**, **Codex** and **Antigravity (Gemini)** tokens, s
 - **Usage history window**: filter by provider and range (today, yesterday, 7/30/90 days, this year, all). Stacked Claude / Codex / Gemini daily charts with speed line, project trends (toggle projects to compare total or output tokens), weekly limits, model breakdowns, session table with resume commands, and CSV export. Daily totals stay on your Mac after old logs are cleared.
 - **Quota notifications**: enabled by default at 90% (80% or 95% also available), at 100%, and after a reset across Claude, Codex and Gemini. Claude local estimates can trigger alerts between API refreshes, with an estimate label and one alert of each kind per window. Allow macOS notifications when prompted.
 - **Optional Quotlet Cloud**: sign in with GitHub or an email code to check quotas, sessions and analytics on the web dashboard and the iPhone app, and to send remote commands to your Mac (details below). Off until you sign in.
-- **Several accounts at once (clix)**: with the companion tool [clix](https://github.com/tluo-github/clix), run Claude Code or `agy` with different accounts in several terminals at the same time, and see every account's live quota in the panel. Google account names are shown shortened by default (see below).
+- **Several accounts at once (clix)**: with the companion tool [clix](https://github.com/tluo-github/clix), run Claude Code, Codex CLI, or `agy` with different accounts in several terminals at the same time, and see every account's live quota in the panel. Google account names are shown shortened by default (see below).
 - **Five languages**: English, 简体中文, 繁體中文, 日本語 and 한국어. Follows your system language or pick one in Settings. Light, dark or automatic appearance.
 - Configurable refresh interval and an optional HTTP proxy, with a hint when Anthropic can't be reached.
 
@@ -55,16 +55,18 @@ Optional. Sign in from the Mac app with GitHub or an email code, and your quotas
 
 ## Multiple accounts: clix
 
-Have more than one Claude or Google AI Pro / Ultra account? The companion command-line tool [**clix**](https://github.com/tluo-github/clix) lets several terminals run Claude Code and the Antigravity CLI (`agy`) with different accounts **at the same time**:
+Have more than one Claude, Codex, or Google AI Pro / Ultra account? The companion command-line tool [**clix**](https://github.com/tluo-github/clix) lets several terminals run Claude Code, Codex CLI (`codex`), and the Antigravity CLI (`agy`) with different accounts **at the same time**:
 
 ```sh
 clix add claude work      # sign in a second Claude account (settings, skills, sessions and memory stay shared)
 clix claude work          # start Claude Code with it
+clix add codex work       # sign in a second Codex account (config.toml, AGENTS.md, skills and sessions stay shared)
+clix codex work           # start Codex CLI with it
 clix add agy betty        # sign in a Google account for agy
 clix agy betty            # start agy with it
 ```
 
-With clix installed, Quotlet reads every profile's quota through `clix usage --json`: the Claude group lists each account (only while the Claude quota API is on), and the Gemini group lists each Google account as live. Without clix, Quotlet works exactly as before. See the [clix README](https://github.com/tluo-github/clix) for installation and details.
+With clix installed, Quotlet reads every profile's quota through `clix usage --json`: the Claude group lists each account (only while the Claude quota API is on), the Codex group lists each ChatGPT account, and the Gemini group lists each Google account as live. Without clix, Quotlet works exactly as before. See the [clix README](https://github.com/tluo-github/clix) for installation and details.
 
 ## Requirements
 

@@ -26,7 +26,7 @@ Quotlet는 **Claude Code**, **Codex**, **Antigravity(Gemini)**의 토큰, 세션
 - **사용량 기록 창**: 소스와 기간(오늘, 어제, 7/30/90일, 올해, 전체)으로 필터링. 세 제공자 누적 차트와 평균 속도 선, 프로젝트·모델별 추이, 세션 표(오른쪽 클릭으로 재개 명령 복사), CSV 내보내기를 지원하며 일별 합계는 Mac에 남습니다.
 - **알림**: 기본으로 켜져 있습니다. Claude, Codex, Gemini의 사용률이 90%(80%·95% 선택 가능), 100%, 재설정 후에 알립니다. Claude 추정값도 포함됩니다. macOS 알림 권한을 허용하세요.
 - **선택 사항인 Quotlet Cloud**: GitHub 또는 이메일 인증 코드로 로그인하면 웹 대시보드와 iPhone 앱에서 한도, 세션, 분석을 확인하고 Mac에 원격 명령도 보낼 수 있습니다(아래 참고). 로그인하지 않으면 꺼져 있습니다.
-- **여러 계정을 동시에(clix)**: 명령줄 도구 [clix](https://github.com/tluo-github/clix)과 함께 쓰면 Claude Code와 `agy`를 터미널 여러 개에서 서로 다른 계정으로 동시에 실행하고, 패널에서 계정별 실시간 한도를 확인합니다. Google 계정 이름은 기본으로 줄여서 표시합니다(아래 참고).
+- **여러 계정을 동시에(clix)**: 명령줄 도구 [clix](https://github.com/tluo-github/clix)과 함께 쓰면 Claude Code, Codex CLI, `agy`를 터미널 여러 개에서 서로 다른 계정으로 동시에 실행하고, 패널에서 계정별 실시간 한도를 확인합니다. Google 계정 이름은 기본으로 줄여서 표시합니다(아래 참고).
 - **5개 언어 지원**: English, 简体中文, 繁體中文, 日本語, 한국어. 시스템 언어를 따르거나 설정에서 고를 수 있습니다. 화면 모드는 라이트·다크·자동.
 - 새로 고침 주기 설정과 HTTP 프록시를 지원하며, Anthropic에 연결할 수 없으면 프록시 설정을 안내합니다.
 
@@ -53,16 +53,18 @@ Quotlet는 **Claude Code**, **Codex**, **Antigravity(Gemini)**의 토큰, 세션
 
 ## 여러 계정: clix
 
-Claude 또는 Google AI Pro / Ultra 계정이 여러 개인가요? 함께 쓰는 명령줄 도구 [**clix**](https://github.com/tluo-github/clix)를 쓰면 터미널 여러 개에서 서로 다른 계정으로 Claude Code와 Antigravity CLI(`agy`)를 **동시에** 실행할 수 있습니다.
+Claude, Codex 또는 Google AI Pro / Ultra 계정이 여러 개인가요? 함께 쓰는 명령줄 도구 [**clix**](https://github.com/tluo-github/clix)를 쓰면 터미널 여러 개에서 서로 다른 계정으로 Claude Code, Codex CLI(`codex`), Antigravity CLI(`agy`)를 **동시에** 실행할 수 있습니다.
 
 ```sh
 clix add claude work      # 두 번째 Claude 계정으로 로그인(설정, skills, 세션 기록, 메모리는 기본 계정과 공유)
 clix claude work          # 그 계정으로 Claude Code 시작
+clix add codex work       # 두 번째 Codex 계정으로 로그인(config.toml, AGENTS.md, skills, sessions는 기본 계정과 공유)
+clix codex work           # 그 계정으로 Codex CLI 시작
 clix add agy betty        # agy용 Google 계정으로 로그인
 clix agy betty            # 그 계정으로 agy 시작
 ```
 
-clix을 설치하면 Quotlet이 `clix usage --json`으로 프로필별 한도를 읽습니다. Claude 항목에는 계정마다(Claude 한도 API가 켜져 있을 때만), Gemini 항목에는 Google 계정마다 실시간 한도가 표시됩니다. clix이 없어도 Quotlet은 이전과 똑같이 동작합니다. 설치와 자세한 내용은 [clix README](https://github.com/tluo-github/clix)를 참고하세요.
+clix을 설치하면 Quotlet이 `clix usage --json`으로 프로필별 한도를 읽습니다. Claude 항목에는 계정마다(Claude 한도 API가 켜져 있을 때만), Codex 항목에는 ChatGPT 계정마다, Gemini 항목에는 Google 계정마다 실시간 한도가 표시됩니다. clix이 없어도 Quotlet은 이전과 똑같이 동작합니다. 설치와 자세한 내용은 [clix README](https://github.com/tluo-github/clix)를 참고하세요.
 
 ## 요구 사항
 

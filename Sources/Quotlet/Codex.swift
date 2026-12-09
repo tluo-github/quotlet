@@ -14,8 +14,8 @@ import Foundation
 // 注意：Codex 桌面版会把 Claude Code 的会话「导入」进自己的 sessions 目录，
 // 记录在 ~/.codex/external_agent_session_imports.json。这些不是 Codex 的用量，统计时按 id 排除。
 
-struct CodexLimits {
-    struct Window {
+struct CodexLimits: Equatable {
+    struct Window: Equatable {
         let percent: Double
         let minutes: Int
         let resetsAt: Date?

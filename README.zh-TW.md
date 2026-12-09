@@ -31,7 +31,7 @@ Quotlet 預設從本機日誌與本地服務統計 **Claude Code**、**Codex** �
 - **用量歷史視窗**：按來源（全部 / Claude Code / Codex / Gemini）和時間段（今天、昨天、7/30/90 天、今年、全部）篩選。支援三家堆疊長條圖疊加速度曲線、專案趨勢折線（預設全選，可勾選對比總 token 或輸出 token）、每週額度、模型分佈和工作階段表，並可匯出 CSV。每日彙總儲存在本機，舊日誌清理後也不影響歷史。
 - **額度通知**：預設開啟，達到 90%（可選 80% 或 95%）、用完 100%、重置恢復時提醒。Claude、Codex 和 Gemini 的各視窗均適用，Claude 本機估算也會觸發提醒並註明估算，每個視窗的每類提醒只發一次。首次啟動時允許 macOS 通知。
 - **可選的 Quotlet Cloud**：用 GitHub 或電子郵件驗證碼登入後，可以在網頁後台和 iPhone App 上檢視額度、工作階段和用量分析，還能給 Mac 發遠端指令（詳見下文）。不登入就不開啟。
-- **多帳號同時用（clix）**：搭配命令列工具 [clix](https://github.com/tluo-github/clix)，Claude Code 和 `agy` 都能在幾個終端裡同時用不同帳號，面板同時顯示每個帳號的即時額度，Google 帳號名預設縮略顯示（詳見下文）。
+- **多帳號同時用（clix）**：搭配命令列工具 [clix](https://github.com/tluo-github/clix)，Claude Code、Codex CLI 和 `agy` 都能在幾個終端裡同時用不同帳號，面板同時顯示每個帳號的即時額度，Google 帳號名預設縮略顯示（詳見下文）。
 - **五種語言**：簡體中文、繁體中文、English、日本語、한국어，預設跟隨系統，也可以在設定裡切換。外觀支援淺色、深色和自動。
 - 重新整理頻率可調，支援 HTTP 代理；連不上 Anthropic 時會提示去設定代理。
 
@@ -58,16 +58,18 @@ Quotlet 預設從本機日誌與本地服務統計 **Claude Code**、**Codex** �
 
 ## 多帳號：clix
 
-有好幾個 Claude 或 Google AI Pro / Ultra 帳號？配套的命令列工具 [**clix**](https://github.com/tluo-github/clix)讓幾個終端**同時**用不同帳號跑 Claude Code 和 Antigravity CLI（`agy`）：
+有好幾個 Claude、Codex 或 Google AI Pro / Ultra 帳號？配套的命令列工具 [**clix**](https://github.com/tluo-github/clix)讓幾個終端**同時**用不同帳號跑 Claude Code、Codex CLI（`codex`）和 Antigravity CLI（`agy`）：
 
 ```sh
 clix add claude work      # 登入第二個 Claude 帳號（設定、skills、工作階段記錄和記憶都與主帳號共用）
 clix claude work          # 用這個帳號啟動 Claude Code
+clix add codex work       # 登入第二個 Codex 帳號（config.toml、AGENTS.md、skills、sessions 等與主帳號共用）
+clix codex work           # 用這個帳號啟動 Codex CLI
 clix add agy betty        # 給 agy 登入一個 Google 帳號
 clix agy betty            # 用這個帳號啟動 agy
 ```
 
-裝了 clix 後，Quotlet 透過 `clix usage --json` 讀取每個檔案的額度：Claude 一欄列出每個帳號（僅在開啟 Claude 額度介面時），Gemini 一欄把每個 Google 帳號都顯示為即時。沒裝 clix 時 Quotlet 照舊工作。安裝和詳細說明見 [clix 的 README](https://github.com/tluo-github/clix)。
+裝了 clix 後，Quotlet 透過 `clix usage --json` 讀取每個檔案的額度：Claude 一欄列出每個帳號（僅在開啟 Claude 額度介面時），Codex 一欄列出每個 ChatGPT 帳號，Gemini 一欄把每個 Google 帳號都顯示為即時。沒裝 clix 時 Quotlet 照舊工作。安裝和詳細說明見 [clix 的 README](https://github.com/tluo-github/clix)。
 
 ## 系統要求
 

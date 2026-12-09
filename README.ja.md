@@ -26,7 +26,7 @@ Quotlet は **Claude Code**、**Codex**、**Antigravity（Gemini）** のトー�
 - **使用量の履歴ウィンドウ**：ソースと期間（今日、昨日、7/30/90 日、今年、すべて）で絞り込み。3 サービス積み上げグラフと平均速度の線、プロジェクト推移・モデル別内訳、セッション一覧（右クリックで再開コマンドをコピー）、CSV 書き出しに対応。日ごとの合計は Mac に残ります。
 - **通知**：既定でオンです。Claude・Codex・Gemini の使用率が 90%（80%・95% も選択可）、100%、リセット後に通知します。Claude の推定値も対象です。macOS の通知を許可してください。
 - **任意の Quotlet Cloud**：GitHub またはメールの認証コードでログインすると、Web ダッシュボードや iPhone アプリで使用枠・セッション・分析を確認でき、Mac にリモートコマンドも送れます（詳しくは下記）。ログインしなければ無効のままです。
-- **複数アカウントを同時に（clix）**：コマンドラインツール [clix](https://github.com/tluo-github/clix) と組み合わせると、Claude Code と `agy` をいくつものターミナルから別々のアカウントで同時に使えます。パネルには各アカウントのリアルタイムの使用枠を表示し、Google アカウント名は既定で省略表示します（詳しくは下記）。
+- **複数アカウントを同時に（clix）**：コマンドラインツール [clix](https://github.com/tluo-github/clix) と組み合わせると、Claude Code・Codex CLI・`agy` をいくつものターミナルから別々のアカウントで同時に使えます。パネルには各アカウントのリアルタイムの使用枠を表示し、Google アカウント名は既定で省略表示します（詳しくは下記）。
 - **5 言語対応**：English、简体中文、繁體中文、日本語、한국어。システムに合わせるか設定で選べます。外観はライト・ダーク・自動。
 - 更新間隔の設定と HTTP プロキシに対応し、Anthropic に接続できないときはプロキシ設定を案内します。
 
@@ -53,16 +53,18 @@ Quotlet は **Claude Code**、**Codex**、**Antigravity（Gemini）** のトー�
 
 ## 複数アカウント：clix
 
-Claude や Google AI Pro / Ultra のアカウントを複数お持ちですか？姉妹ツール [**clix**](https://github.com/tluo-github/clix)を使うと、複数のターミナルで別々のアカウントの Claude Code と Antigravity CLI（`agy`）を**同時に**動かせます：
+Claude・Codex・Google AI Pro / Ultra のアカウントを複数お持ちですか？姉妹ツール [**clix**](https://github.com/tluo-github/clix)を使うと、複数のターミナルで別々のアカウントの Claude Code・Codex CLI（`codex`）・Antigravity CLI（`agy`）を**同時に**動かせます：
 
 ```sh
 clix add claude work      # 2 つ目の Claude アカウントでログイン（設定・skills・セッション記録・メモリはメインと共有）
 clix claude work          # そのアカウントで Claude Code を起動
+clix add codex work       # 2 つ目の Codex アカウントでログイン（config.toml・AGENTS.md・skills・sessions はメインと共有）
+clix codex work           # そのアカウントで Codex CLI を起動
 clix add agy betty        # agy 用に Google アカウントでログイン
 clix agy betty            # そのアカウントで agy を起動
 ```
 
-clix をインストールすると、Quotlet は `clix usage --json` で各プロファイルの使用枠を読み取ります。Claude の欄には各アカウントを（Claude 使用枠 API がオンのときのみ）、Gemini の欄には各 Google アカウントをリアルタイムとして表示します。clix がなくても Quotlet はこれまでどおり動きます。インストールと詳細は [clix の README](https://github.com/tluo-github/clix) を参照してください。
+clix をインストールすると、Quotlet は `clix usage --json` で各プロファイルの使用枠を読み取ります。Claude の欄には各アカウントを（Claude 使用枠 API がオンのときのみ）、Codex の欄には各 ChatGPT アカウントを、Gemini の欄には各 Google アカウントをリアルタイムとして表示します。clix がなくても Quotlet はこれまでどおり動きます。インストールと詳細は [clix の README](https://github.com/tluo-github/clix) を参照してください。
 
 ## 動作環境
 

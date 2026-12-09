@@ -78,6 +78,10 @@ final class Store: ObservableObject {
     /// clix 的 Claude 档案额度（含主账号 default）。只在开启额度接口后读取，和主账号一样需要用户授权读凭证。
     @Published private(set) var claudeClixAccounts: [Clix.ClaudeAccount] = []
     private var isFetchingClaudeClix = false
+    /// clix 的 Codex 档案额度（含主账号 default）。独立于本地日志扫描，不阻塞刷新。
+    @Published private(set) var codexClixAccounts: [Clix.CodexAccount] = []
+    private var isFetchingCodexClix = false
+    private var lastCodexClixFetchAt = Date.distantPast
     private var apiGeneration = 0
     private var usageTask: Task<Void, Never>?
     private var connectionTask: Task<Void, Never>?
@@ -109,7 +113,7 @@ final class Store: ObservableObject {
     }
     var sharedCodex: SharedQuota? {
         let now = Date()
-        return SharedCloud.shared.quota(.codex, localObservedAt: local?.codexLimits?.observedAt, localLimits: local?.codexLimits?.limitItems(now: now) ?? [], now: now)
+        return SharedCloud.shared.quota(.codex, localObservedAt: localCodexLimits?.observedAt, localLimits: localCodexLimits?.limitItems(now: now) ?? [], now: now)
     }
     var sharedGemini: SharedQuota? {
         let now = Date()
@@ -312,12 +316,29 @@ final class Store: ObservableObject {
     /// 本机日志读最近多少天（会话列表、今天、按小时的图用；更早的历史看 HistoryStore 的每日汇总）
     static let scanDays = 31
 
+    /// 主账号的本机 Codex 额度：
+    /// - 多档案时优先用 clix 读到的 default（~/.codex/sessions 被多个档案共享，本地日志里最新的可能是别的档案）；
+    /// - 单账号时取本地日志和 clix default 两者中更新时间更新的一份。
+    private var localCodexLimits: CodexLimits? {
+        let logLimits = local?.codexLimits
+        let clixDefault = codexClixAccounts.first(where: \.isDefault)?.codexLimits
+        if !Clix.distinctExtraCodexAccounts(codexClixAccounts).isEmpty {
+            return clixDefault ?? logLimits
+        }
+        switch (logLimits, clixDefault) {
+        case let (a?, b?): return b.observedAt >= a.observedAt ? b : a
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
     /// Codex 的额度（没装或没用过 Codex 时为空）
     func codexLimits(now: Date) -> [LimitItem] {
         if let shared = sharedCodex { return shared.limitItems(now: now) }
-        return local?.codexLimits?.limitItems(now: now) ?? []
+        return localCodexLimits?.limitItems(now: now) ?? []
     }
-    var codexPlan: String? { sharedCodex.map { $0.plan } ?? local?.codexLimits?.planTitle }
+    var codexPlan: String? { sharedCodex.map { $0.plan } ?? localCodexLimits?.planTitle }
     /// Gemini 的额度（没装或没用过 Antigravity 时为空）
     func geminiLimits(now: Date) -> [LimitItem] {
         if let shared = sharedGemini { return shared.limitItems(now: now) }
@@ -553,6 +574,7 @@ final class Store: ObservableObject {
         ClaudeStatusLineManager.shared.reloadFromDisk(notify: true)
         refreshUsage()
         refreshClaudeClix(force: true)
+        refreshCodexClix(force: true)
         refreshLocal(forceGeminiQuota: true)
     }
 
@@ -567,6 +589,64 @@ final class Store: ObservableObject {
         if stale && !rateLimited { refreshUsage() }
         refreshLocal()
         SharedCloud.shared.refresh()
+    }
+
+    /// 装了 clix 时读取它的 Codex 档案额度；独立于本地日志扫描，clix 慢或失败都不影响主账号。
+    private func refreshCodexClix(force: Bool = false) {
+        guard !UserDefaults.standard.bool(forKey: "offline"), !isFetchingCodexClix else { return }
+        guard force || Date().timeIntervalSince(lastCodexClixFetchAt) >= 60 else { return }
+        guard Clix.executable() != nil else {
+            if !codexClixAccounts.isEmpty { codexClixAccounts = [] }
+            return
+        }
+        isFetchingCodexClix = true
+        lastCodexClixFetchAt = Date()
+        Task {
+            defer { isFetchingCodexClix = false }
+            let data = await Clix.usage(.codex, force: force, timeout: 40)
+            guard let accounts = data.flatMap(Clix.parseCodex(from:)) else { return }
+            if accounts != codexClixAccounts { codexClixAccounts = accounts }
+            if let def = accounts.first(where: \.isDefault)?.codexLimits {
+                let now = Date()
+                HistoryStore.shared.record(provider: "codex", items: def.limitItems(now: now), at: def.observedAt)
+                Notifier.shared.evaluate(provider: "Codex", limits: def.limitItems(now: now))
+            }
+        }
+    }
+
+    /// Codex 有 clix 档案时的多账号行：主账号在前，其余档案按名字排。
+    /// 没有额外档案（或额外档案都是主账号同一个账号）时返回空，面板照旧按单账号显示。
+    func codexAccountQuotas(now: Date) -> [AccountQuota] {
+        let extras = Clix.distinctExtraCodexAccounts(codexClixAccounts)
+        guard !extras.isEmpty else { return [] }
+        func planTitle(_ plan: String?) -> String? {
+            guard let p = plan, !p.isEmpty else { return nil }
+            return p.prefix(1).uppercased() + p.dropFirst().lowercased()
+        }
+        let mainLimits = codexLimits(now: now)
+        let mainDefault = codexClixAccounts.first(where: \.isDefault)
+        let mainObserved = sharedCodex?.observedAt ?? localCodexLimits?.observedAt ?? now
+        let mainLive = sharedCodex != nil || (localCodexLimits.map { now.timeIntervalSince($0.observedAt) < 15 * 60 } ?? false)
+        let mainNote: String? = mainLimits.isEmpty
+            ? (mainDefault?.error ?? L("暂无额度数据", "No quota data yet", ja: "使用枠データなし", ko: "한도 데이터 없음"))
+            : nil
+        var rows = [AccountQuota(id: "codex-default",
+                                 name: L("主账号", "Main", ja: "メイン", ko: "기본 계정"),
+                                 plan: codexPlan ?? planTitle(mainDefault?.plan),
+                                 observedAt: mainObserved,
+                                 limits: mainLimits, isCurrent: false, isLive: mainLive, note: mainNote)]
+        for account in extras {
+            let observedAt = account.observedAt ?? .distantPast
+            let live = now.timeIntervalSince(observedAt) < 15 * 60
+            let limits = account.limits(now: now)
+            let note: String? = limits.isEmpty
+                ? (account.error ?? L("暂无额度数据", "No quota data yet", ja: "使用枠データなし", ko: "한도 데이터 없음"))
+                : nil
+            rows.append(AccountQuota(id: "codex-\(account.profile)", name: account.profile,
+                                     plan: planTitle(account.plan), observedAt: observedAt,
+                                     limits: limits, isCurrent: false, isLive: live, note: note))
+        }
+        return rows
     }
 
     /// 装了 clix 时读取它的 Claude 档案额度；独立于主账号请求，clix 慢或失败都不影响主账号。
@@ -678,6 +758,7 @@ final class Store: ObservableObject {
             }
             CloudSync.shared.localUpdated(snap)   // 演示模式下 CloudSync 自己不上报
             RemoteCommandManager.shared.localUpdated(snap)
+            refreshCodexClix(force: forceGeminiQuota)
             refreshGeminiQuota(force: forceGeminiQuota,
                                latestIDEActivity: snap.geminiLatestIDEActivity,
                                latestCLIActivity: snap.geminiLatestCLIActivity)
@@ -790,7 +871,7 @@ final class Store: ObservableObject {
     private func evaluateNotifications() {
         let now = Date()
         if let u = displayedClaudeUsage(now: now) { Notifier.shared.evaluate(u, now: now) }
-        if let c = local?.codexLimits { Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: now), now: now) }
+        if let c = localCodexLimits { Notifier.shared.evaluate(provider: "Codex", limits: c.limitItems(now: now), now: now) }
         if let local, let g = local.geminiLimits, g.account == nil || g.account?.key == local.geminiQuota.activeKey {
             Notifier.shared.evaluate(provider: "Gemini", limits: g.limitItems(now: now), now: now, account: g.account)
         }

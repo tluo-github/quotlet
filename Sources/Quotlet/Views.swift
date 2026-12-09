@@ -434,6 +434,7 @@ struct UsageTab: View {
             let gemini = store.geminiLimits(now: now)
             let geminiAccounts = store.geminiAccountQuotas(now: now)
             let claudeAccounts = store.claudeAccountQuotas(now: now)
+            let codexAccounts = store.codexAccountQuotas(now: now)
             if let advice = Advice.make(claude: claude, codex: codex, gemini: gemini, now: now) {
                 AdviceCard(advice: advice)
             }
@@ -463,9 +464,10 @@ struct UsageTab: View {
                         .font(Theme.caption).foregroundStyle(Theme.text2)
                 }
 
-                if !codex.isEmpty {
+                if !codex.isEmpty || !codexAccounts.isEmpty {
                     if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
-                    ProviderGroup(name: "Codex", plan: store.codexPlan, source: .codex, limits: codex, now: now, sharedFrom: store.sharedCodex)
+                    ProviderGroup(name: "Codex", plan: store.codexPlan, source: .codex, limits: codex, now: now,
+                                  sharedFrom: store.sharedCodex, accounts: codexAccounts)
                 } else if store.menuBarSource == .codex {
                     if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     Text(L("还没有 Codex 额度记录。使用一次 Codex 后会自动更新。",
@@ -476,11 +478,11 @@ struct UsageTab: View {
                 }
 
                 if !gemini.isEmpty || !geminiAccounts.isEmpty {
-                    if !claude.isEmpty || !codex.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    if !claude.isEmpty || !codex.isEmpty || !codexAccounts.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now,
                                   sharedFrom: store.sharedGemini, accounts: geminiAccounts)
                 } else if store.menuBarSource == .gemini {
-                    if !claude.isEmpty || !codex.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
+                    if !claude.isEmpty || !codex.isEmpty || !codexAccounts.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     Text(L("还没有 Gemini 额度记录。打开 Antigravity 后会自动更新。",
                            "No Gemini quota recorded yet. It updates when Antigravity is open.",
                            ja: "Gemini の使用枠は未記録です。Antigravity を開くと自動更新されます。",
