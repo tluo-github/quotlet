@@ -433,6 +433,7 @@ struct UsageTab: View {
             let codex = store.codexLimits(now: now)
             let gemini = store.geminiLimits(now: now)
             let geminiAccounts = store.geminiAccountQuotas(now: now)
+            let claudeAccounts = store.claudeAccountQuotas(now: now)
             if let advice = Advice.make(claude: claude, codex: codex, gemini: gemini, now: now) {
                 AdviceCard(advice: advice)
             }
@@ -440,7 +441,7 @@ struct UsageTab: View {
             VStack(alignment: .leading, spacing: 11) {
                 if let u = claudeUsage, let shared = store.sharedClaude {
                     ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
-                                  source: .claude, limits: u.limits, now: now, sharedFrom: shared)
+                                  source: .claude, limits: u.limits, now: now, sharedFrom: shared, accounts: claudeAccounts)
                 } else if !store.hasClaudeQuotaSource {
                     HStack(spacing: 8) {
                         Image(systemName: "doc.text.magnifyingglass").foregroundStyle(Theme.text2)
@@ -451,7 +452,7 @@ struct UsageTab: View {
                     .help(L("只读本机日志，不读取 Claude 登录凭证。可在设置中开启免钥匙串 Claude 额度读取。", "Reads local logs without accessing your Claude login. Enable Keychain-free Claude quota in Settings.", ja: "Claude のログイン情報を読まずにローカルログを集計します。キーチェーン不要の Claude 使用枠は設定で有効にできます。", ko: "Claude 로그인 정보에 접근하지 않고 로컬 로그만 읽습니다. 키체인 없는 Claude 한도 조회는 설정에서 켤 수 있습니다."))
                 } else if let u = claudeUsage {
                     ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
-                                  source: .claude, limits: u.limits, now: now)
+                                  source: .claude, limits: u.limits, now: now, accounts: claudeAccounts)
                 } else if store.isLoading {
                     LoadingState(text: L("正在获取用量…", "Loading usage…", ja: "使用量を取得中…", ko: "사용량을 불러오는 중…"))
                 } else if store.claudeStatusLineEnabled {
@@ -507,9 +508,9 @@ struct ProviderGroup: View {
     let now: Date
     /// 非 nil 表示额度来自另一台 Mac 上报的云端快照
     var sharedFrom: SharedQuota? = nil
-    var accounts: [GeminiAccountQuota] = []
+    var accounts: [AccountQuota] = []
 
-    private var singleAccount: GeminiAccountQuota? {
+    private var singleAccount: AccountQuota? {
         accounts.count == 1 ? accounts[0] : nil
     }
 
@@ -587,7 +588,7 @@ struct ProviderGroup: View {
             } else if let account = singleAccount {
                 let live = account.isCurrent || account.isLive
                 let staleNote = live ? nil : Fmt.sessionTime(account.observedAt, now: now)
-                QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
+                QuotaRows(limits: account.limits, now: now, groupGeminiLimits: source == .gemini,
                           estimatedReset: !live, inlineHeroSession: session != nil,
                           staleNote: staleNote)
             } else {
@@ -603,7 +604,7 @@ struct ProviderGroup: View {
                             }
                             // 绿点：正在使用的账号（有 agy 在运行或桌面端登录中），可同时有多个；
                             // 一个都没有在运行时，沿用原来的"当前登录"绿点。
-                            if account.isRunning {
+                            if account.isRunning, source == .gemini {
                                 Circle().fill(Theme.live).frame(width: 5, height: 5)
                                     .help(L("正在使用", "In use", ja: "使用中", ko: "사용 중"))
                             } else if account.isCurrent && !accounts.contains(where: \.isRunning) {
@@ -627,9 +628,14 @@ struct ProviderGroup: View {
                         }
                         let live = account.isCurrent || account.isLive
                         let staleNote = live ? nil : Fmt.sessionTime(account.observedAt, now: now)
-                        QuotaRows(limits: account.limits, now: now, groupGeminiLimits: true,
-                                  estimatedReset: !live, inlineHeroSession: accSession != nil,
-                                  staleNote: staleNote)
+                        if account.limits.isEmpty, let note = account.note {
+                            Text(note).font(Theme.caption).foregroundStyle(Theme.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            QuotaRows(limits: account.limits, now: now, groupGeminiLimits: source == .gemini,
+                                      estimatedReset: !live, inlineHeroSession: accSession != nil,
+                                      staleNote: staleNote)
+                        }
                     }
                 }
             }

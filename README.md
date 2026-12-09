@@ -28,7 +28,7 @@ Quotlet tracks **Claude Code**, **Codex** and **Antigravity (Gemini)** tokens, s
 - **Usage history window**: filter by provider and range (today, yesterday, 7/30/90 days, this year, all). Stacked Claude / Codex / Gemini daily charts with speed line, project trends (toggle projects to compare total or output tokens), weekly limits, model breakdowns, session table with resume commands, and CSV export. Daily totals stay on your Mac after old logs are cleared.
 - **Quota notifications**: enabled by default at 90% (80% or 95% also available), at 100%, and after a reset across Claude, Codex and Gemini. Claude local estimates can trigger alerts between API refreshes, with an estimate label and one alert of each kind per window. Allow macOS notifications when prompted.
 - **Optional Quotlet Cloud**: sign in with GitHub or an email code to check quotas, sessions and analytics on the web dashboard and the iPhone app, and to send remote commands to your Mac (details below). Off until you sign in.
-- **Several Google accounts at once (agyx)**: run `agy` with different Google AI Pro / Ultra accounts in several terminals at the same time, and see every account's live quota in the panel. Account names are shortened by default (details below).
+- **Several accounts at once (clix)**: with the companion tool [clix](https://github.com/tluo-github/clix), run Claude Code or `agy` with different accounts in several terminals at the same time, and see every account's live quota in the panel. Google account names are shown shortened by default (see below).
 - **Five languages**: English, 简体中文, 繁體中文, 日本語 and 한국어. Follows your system language or pick one in Settings. Light, dark or automatic appearance.
 - Configurable refresh interval and an optional HTTP proxy, with a hint when Anthropic can't be reached.
 
@@ -53,37 +53,18 @@ Optional. Sign in from the Mac app with GitHub or an email code, and your quotas
   <img src="docs/ios-commands-en.png" width="32%" alt="iPhone app: remote commands">
 </p>
 
-## Multiple Google accounts: agyx
+## Multiple accounts: clix
 
-Have more than one Google AI Pro / Ultra account? **agyx**, a small command-line tool in this repo, lets several terminals run the Antigravity CLI (`agy`) with different accounts **at the same time**, and Quotlet shows every account's live quota.
+Have more than one Claude or Google AI Pro / Ultra account? The companion command-line tool [**clix**](https://github.com/tluo-github/clix) lets several terminals run Claude Code and the Antigravity CLI (`agy`) with different accounts **at the same time**:
 
-- **Accounts side by side**: `agy --profile=work` and `agy --profile=home` run in two terminals at once without affecting each other. No more `/logout` and signing in again in the browser.
-- **Sign in once per account**: the first time you use a name, agy opens the browser to sign in. agyx then saves the token in the macOS Keychain (never in a plain-text file), so switching later needs no browser.
-- **All accounts in Quotlet**: with agyx installed, Quotlet collects each account's 5-hour and weekly limits through `agyx usage --json` and shows all of them as live. Without agyx, Quotlet works exactly as before.
-- **Shortened account names**: Google accounts appear as `ale•••te` in the panel by default, so screenshots and screen sharing don't reveal them. Turn on **Show full Google account** in Settings to see full names.
-- **Built-in proxy setting**: `http://127.0.0.1:7890` by default. Change it with `agyx proxy set <url>`, turn it off with `agyx proxy off`.
-
-Install (build from source for now):
-
-```bash
-git clone https://github.com/tluo-github/quotlet.git && cd quotlet
-swift build -c release --product agyx
-cp .build/release/agyx ~/.local/bin/
-# Optional: let the agy command accept --profile directly (add to ~/.zshrc)
-agy() { agyx agy "$@" }
+```sh
+clix add claude work      # sign in a second Claude account (settings, skills, sessions and memory stay shared)
+clix claude work          # start Claude Code with it
+clix add agy betty        # sign in a Google account for agy
+clix agy betty            # start agy with it
 ```
 
-Usage:
-
-```bash
-agy --profile=work      # first time: sign in in the browser, saved automatically
-agy --profile=home -c   # other arguments go straight to agy
-agyx list               # saved accounts (* = the Keychain's current account, used by plain agy)
-agyx usage              # every account's quota (cached 90 s, --refresh to force)
-agyx save NAME          # save the current sign-in as NAME; agyx rm NAME removes it
-```
-
-> How it works: agy reads its login token from the Keychain once at startup and renews it in memory afterwards. agyx writes the chosen account's token to the Keychain just before launching agy, so windows that are already open are unaffected. To read quotas it runs `agy usage --json` for each account in turn and then restores the Keychain. This relies on agy's current behavior, so a major agy update may require an agyx update.
+With clix installed, Quotlet reads every profile's quota through `clix usage --json`: the Claude group lists each account (only while the Claude quota API is on), and the Gemini group lists each Google account as live. Without clix, Quotlet works exactly as before. See the [clix README](https://github.com/tluo-github/clix) for installation and details.
 
 ## Requirements
 

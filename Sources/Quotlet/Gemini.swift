@@ -378,12 +378,12 @@ enum GeminiAPI {
     private static var hubAccountChangedAt: Date?
     private static var lastCLIAccount: GeminiAccount?
     private static var lastObservedCLILogAccount: GeminiAccount?
-    private static var lastAgyxFetchAt = Date.distantPast
-    private static var lastAgyxRead: AgyxQuotaRead?
+    private static var lastClixAgyFetchAt = Date.distantPast
+    private static var lastClixAgyRead: ClixAgyRead?
     private static let minFetchInterval: TimeInterval = 15
     private static let minCLIFetchInterval: TimeInterval = 60
-    /// agyx 汇总的账号数据在这段时间内视为"实时"
-    private static let agyxLiveWindow: TimeInterval = 10 * 60
+    /// clix 汇总的 agy 账号数据在这段时间内视为"实时"
+    private static let clixAgyLiveWindow: TimeInterval = 10 * 60
 
     static func validResetTime(_ date: Date?) -> Date? {
         guard let date, date.timeIntervalSince1970 > 0 else { return nil }
@@ -650,7 +650,7 @@ enum GeminiAPI {
         return hubAccount?.key ?? cliAccount?.key
     }
 
-    private static func runCLICommand(executable: String, arguments: [String], timeout: TimeInterval) async -> Data? {
+    static func runCLICommand(executable: String, arguments: [String], timeout: TimeInterval) async -> Data? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let proc = Process()
@@ -719,35 +719,28 @@ enum GeminiAPI {
         return ([], nil)
     }
 
-    // MARK: agyx（可选的多 Google 账号中间层）
+    // MARK: clix（可选的多账号中间层）
 
-    /// `agyx usage --json` 的解析结果：每个已保存账号的额度，以及钥匙串当前（直接运行 agy 时）的账号。
-    struct AgyxQuotaRead {
+    /// `clix usage agy --json` 的解析结果：每个 agy 档案的额度，以及钥匙串当前（直接运行 agy 时）的账号。
+    struct ClixAgyRead {
         var accounts: [GeminiLimits] = []
         var keychainAccount: GeminiAccount?
     }
 
-    private static let agyxISO: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    /// 解析 agyx 的汇总输出：{"agyx_version":1, "keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error}]}，
+    /// 解析 clix 汇总输出里的 agy 部分：{"clix_version":1, "agy":{"keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error}]}}，
     /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过。
-    static func parseAgyxReport(from data: Data) -> AgyxQuotaRead? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              root["agyx_version"] != nil,
-              let items = root["accounts"] as? [[String: Any]] else { return nil }
-        let keychainProfile = root["keychain_profile"] as? String
-        var read = AgyxQuotaRead()
+    static func parseClixAgyReport(from data: Data) -> ClixAgyRead? {
+        guard let section = Clix.section(.agy, in: data),
+              let items = section["accounts"] as? [[String: Any]] else { return nil }
+        let keychainProfile = section["keychain_profile"] as? String
+        var read = ClixAgyRead()
         for item in items {
             guard let email = item["email"] as? String, let account = GeminiAccount(email: email) else { continue }
             if let keychainProfile, item["profile"] as? String == keychainProfile {
                 read.keychainAccount = account
             }
             guard let usage = item["usage"] as? [String: Any],
-                  let observedAt = (item["observed_at"] as? String).flatMap(agyxISO.date(from:)) else { continue }
+                  let observedAt = (item["observed_at"] as? String).flatMap(Clix.iso.date(from:)) else { continue }
             let buckets = parseCLIQuotaBuckets(from: usage)
             guard !buckets.isEmpty else { continue }
             read.accounts.append(GeminiLimits(plan: nil, buckets: buckets, observedAt: observedAt, account: account))
@@ -755,24 +748,22 @@ enum GeminiAPI {
         return read
     }
 
-    /// 装了 agyx 且保存了账号时，通过它一次拿到所有账号的额度；没装则返回 nil，走原有逻辑。
-    private static func fetchAgyxQuota(force: Bool) async -> AgyxQuotaRead? {
-        guard let executable = CLICapabilityProber.findExecutable(named: "agyx") else { return nil }
+    /// 装了 clix 且有 agy 档案时，通过它一次拿到所有账号的额度；没装则返回 nil，走原有逻辑。
+    private static func fetchClixAgyQuota(force: Bool) async -> ClixAgyRead? {
+        guard Clix.executable() != nil else { return nil }
         if !force, let recent = lock.withLock({
-            Date().timeIntervalSince(lastAgyxFetchAt) < minCLIFetchInterval ? lastAgyxRead : nil
+            Date().timeIntervalSince(lastClixAgyFetchAt) < minCLIFetchInterval ? lastClixAgyRead : nil
         }) {
             return recent
         }
-        lock.withLock { lastAgyxFetchAt = Date() }
-        // agyx 自带缓存（默认 90 秒）；手动刷新时要求 15 秒内的数据
-        let arguments = ["usage", "--json"] + (force ? ["--max-age", "15"] : [])
-        guard let data = await runCLICommand(executable: executable, arguments: arguments, timeout: 75),
-              let read = parseAgyxReport(from: data),
+        lock.withLock { lastClixAgyFetchAt = Date() }
+        guard let data = await Clix.usage(.agy, force: force, timeout: 75),
+              let read = parseClixAgyReport(from: data),
               !read.accounts.isEmpty || read.keychainAccount != nil else {
-            lock.withLock { lastAgyxRead = nil }
+            lock.withLock { lastClixAgyRead = nil }
             return nil
         }
-        lock.withLock { lastAgyxRead = read }
+        lock.withLock { lastClixAgyRead = read }
         return read
     }
 
@@ -833,13 +824,13 @@ enum GeminiAPI {
         // 2. 桌面端正在运行但 agy CLI 登录了另一个 Google 账号时，也查询 `agy usage --json`（60 秒节流，手动刷新或切号立即可查）。
         let runningCLI = runningCLIAccounts()
 
-        // 3. 装了 agyx 时由它汇总所有已保存账号；钥匙串里的账号也已被 agyx 覆盖时不再单独跑 `agy usage`。
-        let agyx = await fetchAgyxQuota(force: force)
+        // 3. 装了 clix 时由它汇总所有 agy 档案；钥匙串里的账号也已被它覆盖时不再单独跑 `agy usage`。
+        let clixAgy = await fetchClixAgyQuota(force: force)
 
         let hasHub = !hubBuckets.isEmpty
         let cliKnownDiffFromHub = hasHub && cliLogAuth?.account != nil && cliLogAuth?.account != hubAccount
         let cliNeedsProbeWithoutLog = hasHub && cliLogAuth == nil && latestCLIActivity != nil
-        let wantsCLI = (!hasHub || cliKnownDiffFromHub || cliNeedsProbeWithoutLog) && agyx?.keychainAccount == nil
+        let wantsCLI = (!hasHub || cliKnownDiffFromHub || cliNeedsProbeWithoutLog) && clixAgy?.keychainAccount == nil
 
         var cliBuckets: [GeminiLimits.Bucket] = []
         var cliAccount: GeminiAccount? = nil
@@ -876,7 +867,7 @@ enum GeminiAPI {
             didQueryCLI: didQueryCLI,
             cliLogAuth: cliLogAuth,
             wantsCLI: wantsCLI,
-            agyx: agyx,
+            clixAgy: clixAgy,
             runningCLI: runningCLI,
             latestIDEActivity: latestIDEActivity,
             latestCLIActivity: latestCLIActivity
@@ -894,18 +885,18 @@ enum GeminiAPI {
                                    didQueryCLI: Bool,
                                    cliLogAuth: (account: GeminiAccount, at: Date)?,
                                    wantsCLI: Bool,
-                                   agyx: AgyxQuotaRead? = nil,
+                                   clixAgy: ClixAgyRead? = nil,
                                    runningCLI: [GeminiAccount] = [],
                                    latestIDEActivity: Date?,
                                    latestCLIActivity: Date?) -> GeminiQuotaRead {
         lock.withLock {
-            if startedAt < lastFetchAt, cliBuckets.isEmpty, agyx == nil, let lastRead { return lastRead }
+            if startedAt < lastFetchAt, cliBuckets.isEmpty, clixAgy == nil, let lastRead { return lastRead }
             var accounts = lastRead?.accounts ?? GeminiCache.load()
             var cliLimits = lastRead?.cliLimits ?? GeminiCache.loadCLI()
             var dirty = false
 
-            var agyxLiveKeys: Set<String> = []
-            for limits in agyx?.accounts ?? [] {
+            var clixAgyLiveKeys: Set<String> = []
+            for limits in clixAgy?.accounts ?? [] {
                 guard let key = limits.account?.key else { continue }
                 let previousPlan = accounts.first { $0.account?.key == key }?.plan
                 let withPlan = GeminiLimits(plan: limits.plan ?? previousPlan, buckets: limits.buckets,
@@ -915,7 +906,7 @@ enum GeminiAPI {
                     dirty = true
                 }
                 accounts = merged
-                if Date().timeIntervalSince(limits.observedAt) < agyxLiveWindow { agyxLiveKeys.insert(key) }
+                if Date().timeIntervalSince(limits.observedAt) < clixAgyLiveWindow { clixAgyLiveKeys.insert(key) }
             }
 
             if !hubBuckets.isEmpty {
@@ -957,7 +948,7 @@ enum GeminiAPI {
             let effectiveCLIAccount: GeminiAccount?
             if let cliAccount {
                 effectiveCLIAccount = cliAccount
-            } else if let keychainAccount = agyx?.keychainAccount,
+            } else if let keychainAccount = clixAgy?.keychainAccount,
                       accounts.contains(where: { $0.account?.key == keychainAccount.key }) {
                 // 直接运行 agy 时使用的账号（钥匙串当前账号）
                 effectiveCLIAccount = keychainAccount
@@ -971,7 +962,7 @@ enum GeminiAPI {
 
             var runningKeys = Set(runningCLI.map(\.key))
             if let key = hubAccount?.key { runningKeys.insert(key) }
-            var liveKeys: Set<String> = agyxLiveKeys.union(runningKeys)
+            var liveKeys: Set<String> = clixAgyLiveKeys.union(runningKeys)
             if let key = hubAccount?.key { liveKeys.insert(key) }
             if let key = effectiveCLIAccount?.key { liveKeys.insert(key) }
 

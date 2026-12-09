@@ -107,7 +107,9 @@ package_arch_release() {   # package_arch_release <arch>
     stage=$(mktemp -d)
     cp -R "$arch_app" "$stage/"
     ln -s /Applications "$stage/Applications"
-    hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+    # ULFO（LZFSE，OS X 10.11+）：macOS 27 上 hdiutil 用 UDZO 压缩部分内容会生成损坏的镜像
+    hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$stage" -fs HFS+ -format ULFO -ov "$dmg"
+    hdiutil verify -quiet "$dmg"
     rm -rf "$stage"
     if [[ "$IDENTITY" != "-" ]]; then
         codesign --force --timestamp --sign "$IDENTITY" "$dmg"

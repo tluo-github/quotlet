@@ -638,7 +638,7 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(GeminiAPI.resolveActiveKey(hubAccount: ide, cliAccount: nil, ideActivityAt: t1, cliActivityAt: t2), ide.key)
     }
 
-    func testParsesAgyxMultiAccountReport() throws {
+    func testParsesClixAgyReport() throws {
         func usage(_ weekly: Double) -> [String: Any] {
             ["status": "SUCCESS", "command": ["name": "usage", "data": ["groups": [[
                 "name": "Gemini Models",
@@ -650,8 +650,7 @@ final class GeminiTests: XCTestCase {
                 ]
             ]]]]]
         }
-        let report: [String: Any] = [
-            "agyx_version": 1,
+        let agy: [String: Any] = [
             "generated_at": "2026-12-08T03:30:00Z",
             "keychain_profile": "alex",
             "accounts": [
@@ -663,7 +662,8 @@ final class GeminiTests: XCTestCase {
                  "usage": NSNull(), "error": "缺少 token"]
             ]
         ]
-        let read = try XCTUnwrap(GeminiAPI.parseAgyxReport(from: JSONSerialization.data(withJSONObject: report)))
+        let report: [String: Any] = ["clix_version": 1, "generated_at": "2026-12-08T03:30:00Z", "agy": agy]
+        let read = try XCTUnwrap(GeminiAPI.parseClixAgyReport(from: JSONSerialization.data(withJSONObject: report)))
         XCTAssertEqual(read.accounts.map { $0.account?.name }, ["bettychen2024", "alexanderwhite"],
                        "没有额度数据的账号跳过；失败但有上次数据的账号保留")
         XCTAssertEqual(read.keychainAccount, GeminiAccount(email: "alexanderwhite@gmail.com"))
@@ -673,8 +673,11 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(weekly.remainingFraction, 0.63, accuracy: 0.0001)
         XCTAssertNil(read.accounts[1].buckets.first { $0.id == "gemini-5h" }?.resetTime, "epoch 重置时间视为无")
 
-        // 不是 agyx 的输出（例如真 agy usage）不能被当成汇总报告
-        XCTAssertNil(GeminiAPI.parseAgyxReport(from: try JSONSerialization.data(withJSONObject: usage(0.5))))
+        // 不是 clix 的输出（例如真 agy usage、别的叫 ai 的程序）不能被当成汇总报告
+        XCTAssertNil(GeminiAPI.parseClixAgyReport(from: try JSONSerialization.data(withJSONObject: usage(0.5))))
+        XCTAssertNil(GeminiAPI.parseClixAgyReport(from: try JSONSerialization.data(withJSONObject: ["agy": agy])))
+        // 只查了 claude 时没有 agy 部分
+        XCTAssertNil(GeminiAPI.parseClixAgyReport(from: try JSONSerialization.data(withJSONObject: ["clix_version": 1])))
     }
 
     func testMaskedAccountNameHidesMiddle() {

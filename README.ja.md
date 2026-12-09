@@ -26,7 +26,7 @@ Quotlet は **Claude Code**、**Codex**、**Antigravity（Gemini）** のトー�
 - **使用量の履歴ウィンドウ**：ソースと期間（今日、昨日、7/30/90 日、今年、すべて）で絞り込み。3 サービス積み上げグラフと平均速度の線、プロジェクト推移・モデル別内訳、セッション一覧（右クリックで再開コマンドをコピー）、CSV 書き出しに対応。日ごとの合計は Mac に残ります。
 - **通知**：既定でオンです。Claude・Codex・Gemini の使用率が 90%（80%・95% も選択可）、100%、リセット後に通知します。Claude の推定値も対象です。macOS の通知を許可してください。
 - **任意の Quotlet Cloud**：GitHub またはメールの認証コードでログインすると、Web ダッシュボードや iPhone アプリで使用枠・セッション・分析を確認でき、Mac にリモートコマンドも送れます（詳しくは下記）。ログインしなければ無効のままです。
-- **複数の Google アカウントを同時に（agyx）**：複数の Google AI Pro / Ultra アカウントで、いくつものターミナルから同時に `agy` を使えます。パネルには各アカウントのリアルタイムの使用枠を表示し、アカウント名は既定で省略表示します（詳しくは下記）。
+- **複数アカウントを同時に（clix）**：コマンドラインツール [clix](https://github.com/tluo-github/clix) と組み合わせると、Claude Code と `agy` をいくつものターミナルから別々のアカウントで同時に使えます。パネルには各アカウントのリアルタイムの使用枠を表示し、Google アカウント名は既定で省略表示します（詳しくは下記）。
 - **5 言語対応**：English、简体中文、繁體中文、日本語、한국어。システムに合わせるか設定で選べます。外観はライト・ダーク・自動。
 - 更新間隔の設定と HTTP プロキシに対応し、Anthropic に接続できないときはプロキシ設定を案内します。
 
@@ -51,37 +51,18 @@ Quotlet は **Claude Code**、**Codex**、**Antigravity（Gemini）** のトー�
   <img src="docs/ios-commands-ja.png" width="32%" alt="iPhone アプリ：リモートコマンド">
 </p>
 
-## 複数の Google アカウント：agyx
+## 複数アカウント：clix
 
-Google AI Pro / Ultra のアカウントを複数お持ちですか？このリポジトリに含まれるコマンドラインツール **agyx** を使うと、複数のターミナルで別々のアカウントの Antigravity CLI（`agy`）を**同時に**動かせて、Quotlet のパネルには各アカウントのリアルタイムの使用枠が並びます。
+Claude や Google AI Pro / Ultra のアカウントを複数お持ちですか？姉妹ツール [**clix**](https://github.com/tluo-github/clix)を使うと、複数のターミナルで別々のアカウントの Claude Code と Antigravity CLI（`agy`）を**同時に**動かせます：
 
-- **複数アカウントを同時に**：`agy --profile=work` と `agy --profile=home` を 2 つのターミナルで同時に実行でき、互いに影響しません。`/logout` してブラウザでログインし直す手間がなくなります。
-- **ログインはアカウントごとに 1 回**：ある名前を初めて使うと agy がブラウザを開いてログインを求めます。ログイン後、agyx がトークンを macOS キーチェーンに保存するので（平文ファイルには書きません）、以後の切り替えにブラウザは不要です。
-- **Quotlet ですべてのアカウントを表示**：agyx をインストールすると、Quotlet が `agyx usage --json` で各アカウントの 5 時間・週間使用枠を集めて、すべてリアルタイムとして表示します。agyx がなくても Quotlet はこれまでどおり動きます。
-- **アカウント名の省略表示**：パネルの Google アカウントは既定で `ale•••te` のように表示され、スクリーンショットや画面共有でアカウントが見えません。設定の「Google アカウントを完全表示」をオンにすると元に戻せます。
-- **プロキシ設定つき**：既定は `http://127.0.0.1:7890`。`agyx proxy set <アドレス>` で変更、`agyx proxy off` でオフにできます。
-
-インストール（現時点ではソースからビルド）：
-
-```bash
-git clone https://github.com/tluo-github/quotlet.git && cd quotlet
-swift build -c release --product agyx
-cp .build/release/agyx ~/.local/bin/
-# 任意：agy コマンドで --profile を直接使えるようにする（~/.zshrc に追加）
-agy() { agyx agy "$@" }
+```sh
+clix add claude work      # 2 つ目の Claude アカウントでログイン（設定・skills・セッション記録・メモリはメインと共有）
+clix claude work          # そのアカウントで Claude Code を起動
+clix add agy betty        # agy 用に Google アカウントでログイン
+clix agy betty            # そのアカウントで agy を起動
 ```
 
-使い方：
-
-```bash
-agy --profile=work      # 初回はブラウザでログインし、自動で保存
-agy --profile=home -c   # ほかの引数はそのまま agy へ
-agyx list               # 保存済みアカウント（* はキーチェーンの現在のアカウント＝そのまま agy を実行したときに使うもの）
-agyx usage              # 全アカウントの使用枠（90 秒キャッシュ、--refresh で強制更新）
-agyx save 名前          # 現在のログインを「名前」で保存。agyx rm 名前 で削除
-```
-
-> しくみ：agy は起動時に一度だけキーチェーンからログイントークンを読み、その後はメモリ上で自動更新します。agyx は起動直前に目的のアカウントのトークンをキーチェーンへ書き込むため、すでに開いているウィンドウには影響しません。使用枠の取得では各アカウントに順に切り替えて `agy usage --json` を実行し、最後にキーチェーンを元に戻します。agy の現在の動作に依存しているため、agy の大型アップデート後は agyx の更新が必要になる場合があります。
+clix をインストールすると、Quotlet は `clix usage --json` で各プロファイルの使用枠を読み取ります。Claude の欄には各アカウントを（Claude 使用枠 API がオンのときのみ）、Gemini の欄には各 Google アカウントをリアルタイムとして表示します。clix がなくても Quotlet はこれまでどおり動きます。インストールと詳細は [clix の README](https://github.com/tluo-github/clix) を参照してください。
 
 ## 動作環境
 

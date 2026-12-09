@@ -3,7 +3,7 @@ import AppKit
 import Foundation
 import ServiceManagement
 
-struct GeminiAccountQuota: Identifiable {
+struct AccountQuota: Identifiable {
     let id: String
     let name: String
     let plan: String?
@@ -16,6 +16,8 @@ struct GeminiAccountQuota: Identifiable {
     var isRunning: Bool = false
     /// 非 nil 表示该账号额度来自其他 Mac / Windows 上报的云端快照
     var sharedDeviceName: String? = nil
+    /// 没有额度数据时显示的说明（例如 clix 的 Claude 档案还没登录、凭据过期）
+    var note: String? = nil
 }
 
 @MainActor
@@ -69,8 +71,13 @@ final class Store: ObservableObject {
                 Notifier.shared.cancelResetReminders(provider: "Claude")
                 lastUpdated = local == nil ? nil : Date()
             }
+            if !usageAPIEnabled { claudeClixAccounts = [] }
         }
     }
+
+    /// clix 的 Claude 档案额度（含主账号 default）。只在开启额度接口后读取，和主账号一样需要用户授权读凭证。
+    @Published private(set) var claudeClixAccounts: [Clix.ClaudeAccount] = []
+    private var isFetchingClaudeClix = false
     private var apiGeneration = 0
     private var usageTask: Task<Void, Never>?
     private var connectionTask: Task<Void, Never>?
@@ -297,7 +304,7 @@ final class Store: ObservableObject {
     private let scanner = SessionScanner()
     private var logWatcher: SessionLogWatcher?
     private var pendingLocalRefresh = false
-    /// 独立于本地日志扫描的 Gemini 额度拉取状态，避免 `agyx usage`（最长 75 秒）阻塞实时日志和速度刷新。
+    /// 独立于本地日志扫描的 Gemini 额度拉取状态，避免 `clix usage agy`（最长 75 秒）阻塞实时日志和速度刷新。
     private var isFetchingGeminiQuota = false
     private var pendingGeminiQuotaRefresh = false
     private var pendingGeminiQuotaForce = false
@@ -317,7 +324,7 @@ final class Store: ObservableObject {
         return local?.geminiLimits?.limitItems(now: now) ?? []
     }
     var geminiPlan: String? { sharedGemini.map { $0.plan } ?? local?.geminiLimits?.planTitle }
-    func geminiAccountQuotas(now: Date) -> [GeminiAccountQuota] {
+    func geminiAccountQuotas(now: Date) -> [AccountQuota] {
         let quota = local?.geminiQuota ?? GeminiQuotaRead()
         let localAccounts = quota.accounts.filter { $0.account != nil }
         let remoteKeys = SharedCloud.shared.geminiAccountKeys
@@ -330,7 +337,7 @@ final class Store: ObservableObject {
                 var extraKeys = Set(localAccounts.compactMap { $0.account?.key })
                 extraKeys.formUnion(remoteKeys)
                 if extraKeys.count <= 1 && remoteKeys.isEmpty { return [] }
-                let cliRow = GeminiAccountQuota(id: "agy-cli", name: "Antigravity CLI", plan: cli.planTitle,
+                let cliRow = AccountQuota(id: "agy-cli", name: "Antigravity CLI", plan: cli.planTitle,
                                                 observedAt: cli.observedAt, limits: cli.limitItems(now: now),
                                                 isCurrent: true, isLive: true)
                 let otherRows = resolveGeminiAccountRows(keys: extraKeys, localAccounts: localAccounts,
@@ -351,22 +358,22 @@ final class Store: ObservableObject {
 
     private func resolveGeminiAccountRows(keys: Set<String>, localAccounts: [GeminiLimits],
                                           activeKey: String?, liveKeys: Set<String>,
-                                          runningKeys: Set<String> = [], now: Date) -> [GeminiAccountQuota] {
-        keys.compactMap { key -> GeminiAccountQuota? in
+                                          runningKeys: Set<String> = [], now: Date) -> [AccountQuota] {
+        keys.compactMap { key -> AccountQuota? in
             let cached = localAccounts.first { $0.account?.key == key }
             let current = key == activeKey
             let live = current || liveKeys.contains(key)
             let shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
                                                  localLimits: cached?.limitItems(now: now) ?? [], now: now)
             if let shared, let name = cached?.account?.name ?? shared.account_name ?? Optional(String(key.prefix(8))) {
-                return GeminiAccountQuota(id: key, name: accountDisplayName(name), plan: shared.plan, observedAt: shared.observedAt,
+                return AccountQuota(id: key, name: accountDisplayName(name), plan: shared.plan, observedAt: shared.observedAt,
                                           limits: shared.limitItems(now: now, preserveObserved: !live),
                                           isCurrent: current, isLive: live,
                                           isRunning: runningKeys.contains(key),
                                           sharedDeviceName: shared.device_name ?? "Mac")
             }
             guard let cached, let name = cached.account?.name else { return nil }
-            return GeminiAccountQuota(id: key, name: accountDisplayName(name), plan: cached.planTitle, observedAt: cached.observedAt,
+            return AccountQuota(id: key, name: accountDisplayName(name), plan: cached.planTitle, observedAt: cached.observedAt,
                                       limits: cached.limitItems(now: now, preserveObserved: !live),
                                       isCurrent: current, isLive: live, isRunning: runningKeys.contains(key))
         }.sorted {
@@ -545,6 +552,7 @@ final class Store: ObservableObject {
     func refreshAll() {
         ClaudeStatusLineManager.shared.reloadFromDisk(notify: true)
         refreshUsage()
+        refreshClaudeClix(force: true)
         refreshLocal(forceGeminiQuota: true)
     }
 
@@ -561,10 +569,53 @@ final class Store: ObservableObject {
         SharedCloud.shared.refresh()
     }
 
+    /// 装了 clix 时读取它的 Claude 档案额度；独立于主账号请求，clix 慢或失败都不影响主账号。
+    private func refreshClaudeClix(force: Bool = false) {
+        guard usageAPIEnabled, !UserDefaults.standard.bool(forKey: "offline"), !isFetchingClaudeClix else { return }
+        guard Clix.executable() != nil else {
+            if !claudeClixAccounts.isEmpty { claudeClixAccounts = [] }
+            return
+        }
+        isFetchingClaudeClix = true
+        Task {
+            defer { isFetchingClaudeClix = false }
+            let data = await Clix.usage(.claude, force: force, timeout: 40)
+            guard usageAPIEnabled else { return }
+            let accounts = data.flatMap(Clix.parseClaude(from:)) ?? []
+            if accounts != claudeClixAccounts { claudeClixAccounts = accounts }
+        }
+    }
+
+    /// Claude 有 clix 档案时的多账号行：主账号（Quotlet 自己拉取的额度）在前，其余档案按名字排。
+    /// 没有额外档案时返回空，面板照旧按单账号显示。
+    func claudeAccountQuotas(now: Date) -> [AccountQuota] {
+        let extras = claudeClixAccounts.filter { !$0.isDefault }
+        guard !extras.isEmpty else { return [] }
+        func planTitle(_ plan: String?) -> String? { plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() } }
+        let main = displayedClaudeUsage(now: now)
+        var rows = [AccountQuota(id: "claude-default",
+                                 name: L("主账号", "Main", ja: "メイン", ko: "기본 계정"),
+                                 plan: planTitle(main?.plan), observedAt: lastUpdated ?? now,
+                                 limits: main?.limits ?? [], isCurrent: false, isLive: true)]
+        for account in extras {
+            let observedAt = account.observedAt ?? .distantPast
+            // 15 分钟内成功读到的算实时；更早的显示数据时间（例如凭据过期，沿用上次的数据）
+            let live = now.timeIntervalSince(observedAt) < 15 * 60
+            let note: String? = account.limits.isEmpty
+                ? (account.error ?? L("暂无额度数据", "No quota data yet", ja: "使用枠データなし", ko: "한도 데이터 없음"))
+                : nil
+            rows.append(AccountQuota(id: "claude-\(account.profile)", name: account.profile,
+                                     plan: planTitle(account.plan), observedAt: observedAt,
+                                     limits: account.limits, isCurrent: false, isLive: live, note: note))
+        }
+        return rows
+    }
+
     private func refreshUsage(allowInteraction: Bool = false) {
         guard usageAPIEnabled else { return }
         // -offline YES：截图 / 录屏时只用本地缓存，不请求接口
         if UserDefaults.standard.bool(forKey: "offline") { return }
+        refreshClaudeClix()
         guard !isLoading else { return }
         isLoading = true
         lastAttempt = Date()
