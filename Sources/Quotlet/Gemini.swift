@@ -67,6 +67,8 @@ struct GeminiQuotaRead {
     var cliLimits: GeminiLimits? = nil
     /// 由 `desk-cli / clix` 提供的账号档案名（按 account.key 索引），供 live-quota.json 参考。
     var profileByKey: [String: String] = [:]
+    /// 由 `desk-cli / clix` 提供的账号邮箱（按 account.key 索引，已转小写），供 live-quota.json 优先使用。
+    var emailByKey: [String: String] = [:]
     /// 由 `desk-cli` 提供的账号冷却 / 旧数据状态（按 account.key 索引），供界面轻提示使用。
     var throttleByKey: [String: Clix.AccountThrottle] = [:]
 
@@ -259,6 +261,23 @@ struct GeminiLimits {
 // MARK: - 本地缓存
 
 enum GeminiCache {
+    struct CacheBundle {
+        var accounts: [GeminiLimits] = []
+        var cliLimits: GeminiLimits? = nil
+        var profileByKey: [String: String] = [:]
+        var emailByKey: [String: String] = [:]
+    }
+
+    static func normalizedEmail(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed.lowercased()
+    }
+
+    static func normalizedProfile(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
     private static var url: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Quotabar")
@@ -268,8 +287,37 @@ enum GeminiCache {
 
     static func replacing(_ limits: GeminiLimits, in previous: [GeminiLimits]) -> [GeminiLimits] {
         let key = limits.account?.key
-        if let existing = previous.first(where: { $0.account?.key == key }), existing.observedAt > limits.observedAt {
-            return previous
+        if let existing = previous.first(where: { $0.account?.key == key }) {
+            if existing.observedAt > limits.observedAt {
+                // 保留更新的额度快照，但若旧缓存缺少 email 而新读数带有 email，补全账号邮箱。
+                if let incomingEmail = normalizedEmail(limits.account?.email),
+                   let existingAccount = existing.account,
+                   normalizedEmail(existingAccount.email) == nil {
+                    let enrichedAccount = GeminiAccount(key: existingAccount.key,
+                                                        name: existingAccount.name,
+                                                        email: incomingEmail)
+                    let enriched = GeminiLimits(plan: existing.plan,
+                                                buckets: existing.buckets,
+                                                observedAt: existing.observedAt,
+                                                account: enrichedAccount)
+                    return previous.map { $0.account?.key == key ? enriched : $0 }
+                }
+                return previous
+            }
+            // 新快照覆盖旧快照时，若新读数未携带 email，保留旧缓存已记录的 email。
+            if let incomingAccount = limits.account,
+               normalizedEmail(incomingAccount.email) == nil,
+               let existingEmail = normalizedEmail(existing.account?.email) {
+                let preservedAccount = GeminiAccount(key: incomingAccount.key,
+                                                     name: incomingAccount.name,
+                                                     email: existingEmail)
+                let preserved = GeminiLimits(plan: limits.plan,
+                                             buckets: limits.buckets,
+                                             observedAt: limits.observedAt,
+                                             account: preservedAccount)
+                return ([preserved] + previous.filter { $0.account != nil && $0.account?.key != key })
+                    .sorted { $0.observedAt > $1.observedAt }
+            }
         }
         // 未识别的旧缓存不能与已识别账号合并或覆盖。
         if key == nil, previous.contains(where: { $0.account != nil }) { return previous }
@@ -277,9 +325,23 @@ enum GeminiCache {
             .sorted { $0.observedAt > $1.observedAt }
     }
 
-    static func save(_ accounts: [GeminiLimits], cliLimits: GeminiLimits? = nil) {
+    static func encodeBundle(_ accounts: [GeminiLimits],
+                             cliLimits: GeminiLimits? = nil,
+                             profileByKey: [String: String] = [:],
+                             emailByKey: [String: String] = [:]) -> [String: Any] {
         var payload: [String: Any] = ["accounts": accounts.map(encode)]
         if let cliLimits { payload["cli"] = encode(cliLimits) }
+        if !profileByKey.isEmpty { payload["profileByKey"] = profileByKey }
+        if !emailByKey.isEmpty { payload["emailByKey"] = emailByKey }
+        return payload
+    }
+
+    static func save(_ accounts: [GeminiLimits],
+                     cliLimits: GeminiLimits? = nil,
+                     profileByKey: [String: String] = [:],
+                     emailByKey: [String: String] = [:]) {
+        let payload = encodeBundle(accounts, cliLimits: cliLimits,
+                                   profileByKey: profileByKey, emailByKey: emailByKey)
         let data = try? JSONSerialization.data(withJSONObject: payload)
         if let data { try? data.write(to: url, options: .atomic) }
     }
@@ -308,22 +370,50 @@ enum GeminiCache {
         if let account = limits.account {
             dict["accountKey"] = account.key
             dict["accountName"] = account.name
-            if let email = account.email { dict["accountEmail"] = email }
+            if let email = normalizedEmail(account.email) { dict["accountEmail"] = email }
         }
         return dict
     }
 
-    static func load() -> [GeminiLimits] {
+    static func loadBundle() -> CacheBundle {
         guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        return decodeAccounts(dict)
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return CacheBundle() }
+        return decodeBundle(dict)
+    }
+
+    static func decodeBundle(_ dict: [String: Any]) -> CacheBundle {
+        CacheBundle(
+            accounts: decodeAccounts(dict),
+            cliLimits: (dict["cli"] as? [String: Any]).flatMap(decode),
+            profileByKey: decodeProfileByKey(dict),
+            emailByKey: decodeEmailByKey(dict)
+        )
+    }
+
+    static func decodeProfileByKey(_ dict: [String: Any]) -> [String: String] {
+        guard let raw = dict["profileByKey"] as? [String: String] else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in raw {
+            if !k.isEmpty, let profile = normalizedProfile(v) { out[k] = profile }
+        }
+        return out
+    }
+
+    static func decodeEmailByKey(_ dict: [String: Any]) -> [String: String] {
+        guard let raw = dict["emailByKey"] as? [String: String] else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in raw {
+            if !k.isEmpty, let email = normalizedEmail(v) { out[k] = email }
+        }
+        return out
+    }
+
+    static func load() -> [GeminiLimits] {
+        loadBundle().accounts
     }
 
     static func loadCLI() -> GeminiLimits? {
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let cliDict = dict["cli"] as? [String: Any] else { return nil }
-        return decode(cliDict)
+        loadBundle().cliLimits
     }
 
     static func decodeAccounts(_ dict: [String: Any]) -> [GeminiLimits] {
@@ -350,7 +440,7 @@ enum GeminiCache {
         let ts = (dict["observedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? Date()
         let account: GeminiAccount?
         if let key = dict["accountKey"] as? String, let name = dict["accountName"] as? String {
-            account = GeminiAccount(key: key, name: name, email: dict["accountEmail"] as? String)
+            account = GeminiAccount(key: key, name: name, email: normalizedEmail(dict["accountEmail"] as? String))
         } else {
             account = nil
         }
@@ -733,25 +823,29 @@ enum GeminiAPI {
 
     // MARK: clix（可选的多账号中间层）
 
-    /// `desk-cli / clix usage agy --json` 的解析结果：每个 agy 档案的额度、档案名、冷却状态，以及钥匙串当前账号。
+    /// `desk-cli / clix usage agy --json` 的解析结果：每个 agy 档案的额度、档案名、邮箱、冷却状态，以及钥匙串当前账号。
     struct ClixAgyRead {
         var accounts: [GeminiLimits] = []
         var keychainAccount: GeminiAccount?
         var profileByKey: [String: String] = [:]
+        var emailByKey: [String: String] = [:]
         var throttleByKey: [String: Clix.AccountThrottle] = [:]
     }
 
     /// 解析 clix / desk-cli 汇总输出里的 agy 部分：
     /// `{"clix_version":1, "agy":{"keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error,last_success_at,stale,cooldown_until,next_fetch_after}]}}`，
-    /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过。
+    /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过额度，但仍记录其 email 与 profile 映射。
     static func parseClixAgyReport(from data: Data) -> ClixAgyRead? {
         guard let section = Clix.section(.agy, in: data),
               let items = section["accounts"] as? [[String: Any]] else { return nil }
-        let keychainProfile = section["keychain_profile"] as? String
+        let keychainProfile = GeminiCache.normalizedProfile(section["keychain_profile"] as? String)
         var read = ClixAgyRead()
         for item in items {
             guard let email = item["email"] as? String, let account = GeminiAccount(email: email) else { continue }
-            if let profile = item["profile"] as? String, !profile.isEmpty {
+            if let normalized = account.email {
+                read.emailByKey[account.key] = normalized
+            }
+            if let profile = GeminiCache.normalizedProfile(item["profile"] as? String) {
                 read.profileByKey[account.key] = profile
                 if let keychainProfile, profile == keychainProfile {
                     read.keychainAccount = account
@@ -781,7 +875,7 @@ enum GeminiAPI {
         lock.withLock { lastClixAgyFetchAt = Date() }
         guard let data = await Clix.usage(.agy, force: force, timeout: 75),
               let read = parseClixAgyReport(from: data),
-              !read.accounts.isEmpty || read.keychainAccount != nil else {
+              !read.accounts.isEmpty || read.keychainAccount != nil || !read.emailByKey.isEmpty || !read.profileByKey.isEmpty else {
             lock.withLock { lastClixAgyRead = nil }
             return nil
         }
@@ -793,7 +887,11 @@ enum GeminiAPI {
     static func cachedQuota() -> GeminiQuotaRead {
         lock.withLock {
             if let lastRead { return lastRead }
-            return GeminiQuotaRead(accounts: GeminiCache.load(), cliLimits: GeminiCache.loadCLI())
+            let bundle = GeminiCache.loadBundle()
+            return GeminiQuotaRead(accounts: bundle.accounts,
+                                   cliLimits: bundle.cliLimits,
+                                   profileByKey: bundle.profileByKey,
+                                   emailByKey: bundle.emailByKey)
         }
     }
 
@@ -896,6 +994,38 @@ enum GeminiAPI {
         )
     }
 
+    /// 用已知的 desk-cli/clix 邮箱映射与本机服务账号补全 accounts 中缺失或未规范化的邮箱（优先 desk-cli/clix）。
+    static func enrichAccountEmails(
+        _ accounts: [GeminiLimits],
+        clixEmailByKey: [String: String],
+        localAccounts: [GeminiAccount]
+    ) -> (accounts: [GeminiLimits], changed: Bool) {
+        var knownByKey: [String: String] = [:]
+        // 低优先级：Gemini 本机服务（hub / CLI 日志）
+        for acc in localAccounts {
+            if let email = GeminiCache.normalizedEmail(acc.email) {
+                knownByKey[acc.key] = email
+            }
+        }
+        // 高优先级：desk-cli / clix 的 agy 数据
+        for (key, email) in clixEmailByKey {
+            if let normalized = GeminiCache.normalizedEmail(email) {
+                knownByKey[key] = normalized
+            }
+        }
+        var updated = accounts
+        var changed = false
+        for i in updated.indices {
+            guard let acc = updated[i].account else { continue }
+            let resolved = knownByKey[acc.key] ?? GeminiCache.normalizedEmail(acc.email)
+            if resolved != acc.email {
+                updated[i].account = GeminiAccount(key: acc.key, name: acc.name, email: resolved)
+                changed = true
+            }
+        }
+        return (updated, changed)
+    }
+
     private static func finishRead(startedAt: Date,
                                    hubAccount: GeminiAccount?,
                                    hubBuckets: [GeminiLimits.Bucket],
@@ -913,8 +1043,11 @@ enum GeminiAPI {
                                    latestCLIActivity: Date?) -> GeminiQuotaRead {
         lock.withLock {
             if startedAt < lastFetchAt, cliBuckets.isEmpty, clixAgy == nil, let lastRead { return lastRead }
-            var accounts = lastRead?.accounts ?? GeminiCache.load()
-            var cliLimits = lastRead?.cliLimits ?? GeminiCache.loadCLI()
+            let diskBundle = lastRead == nil ? GeminiCache.loadBundle() : nil
+            var accounts = lastRead?.accounts ?? diskBundle?.accounts ?? []
+            var cliLimits = lastRead?.cliLimits ?? diskBundle?.cliLimits
+            let previousProfiles = lastRead?.profileByKey ?? diskBundle?.profileByKey ?? [:]
+            let previousEmails = lastRead?.emailByKey ?? diskBundle?.emailByKey ?? [:]
             var dirty = false
 
             var clixAgyLiveKeys: Set<String> = []
@@ -924,7 +1057,9 @@ enum GeminiAPI {
                 let withPlan = GeminiLimits(plan: limits.plan ?? previousPlan, buckets: limits.buckets,
                                             observedAt: limits.observedAt, account: limits.account)
                 let merged = GeminiCache.replacing(withPlan, in: accounts)
-                if merged.map(\.observedAt) != accounts.map(\.observedAt) || merged.count != accounts.count {
+                if merged.map(\.observedAt) != accounts.map(\.observedAt)
+                    || merged.count != accounts.count
+                    || merged.map({ $0.account?.email }) != accounts.map({ $0.account?.email }) {
                     dirty = true
                 }
                 accounts = merged
@@ -993,20 +1128,34 @@ enum GeminiAPI {
             let activeKey = resolveActiveKey(hubAccount: hubAccount, cliAccount: effectiveCLIAccount,
                                              ideActivityAt: effectiveIDEActivity, cliActivityAt: effectiveCLIActivity)
 
-            var profileByKey = lastRead?.profileByKey ?? [:]
+            var profileByKey = previousProfiles
+            var emailByKey = previousEmails
             var throttleByKey = lastRead?.throttleByKey ?? [:]
             if let clixAgy {
-                for (k, v) in clixAgy.profileByKey { profileByKey[k] = v }
+                profileByKey = clixAgy.profileByKey
+                emailByKey = clixAgy.emailByKey
                 // 本次 clix/desk-cli 返回了最新冷却状态时覆盖旧记录
                 throttleByKey = clixAgy.throttleByKey
             }
+            if profileByKey != previousProfiles || emailByKey != previousEmails {
+                dirty = true
+            }
+
+            // 用 desk-cli/clix 优先、本机服务回退补全所有缓存账号的 email（小写）
+            let localKnownAccounts = runningCLI + [cliLogAuth?.account, cliAccount, hubAccount].compactMap { $0 }
+            let enriched = enrichAccountEmails(accounts, clixEmailByKey: emailByKey, localAccounts: localKnownAccounts)
+            if enriched.changed {
+                accounts = enriched.accounts
+                dirty = true
+            }
 
             if dirty {
-                GeminiCache.save(accounts, cliLimits: cliLimits)
+                GeminiCache.save(accounts, cliLimits: cliLimits,
+                                 profileByKey: profileByKey, emailByKey: emailByKey)
             }
             let read = GeminiQuotaRead(accounts: accounts, activeKey: activeKey,
                                        liveKeys: liveKeys, runningKeys: runningKeys, cliLimits: cliLimits,
-                                       profileByKey: profileByKey, throttleByKey: throttleByKey)
+                                       profileByKey: profileByKey, emailByKey: emailByKey, throttleByKey: throttleByKey)
             lastRead = read
             lastFetchAt = max(lastFetchAt, startedAt)
             return read

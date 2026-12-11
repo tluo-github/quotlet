@@ -91,6 +91,30 @@ enum LiveQuotaBuilder {
         return s.lowercased()
     }
 
+    private static func normalizedProfile(_ raw: String?) -> String? {
+        guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        return s
+    }
+
+    /// 解析 agy 账号写入 live-quota.json 时的 email（小写）与 profile：
+    /// 优先用 desk-cli / clix 的 agy 数据，对不上时再回退用 Gemini 本机服务里的账号邮箱。
+    static func resolveAgyIdentity(
+        account: GeminiAccount,
+        in quota: GeminiQuotaRead
+    ) -> (email: String?, profile: String?) {
+        var clixEmail = normalizedEmail(quota.emailByKey[account.key])
+        var clixProfile = normalizedProfile(quota.profileByKey[account.key])
+        if (clixEmail == nil || clixProfile == nil),
+           let localEmail = normalizedEmail(account.email),
+           let derivedKey = GeminiAccount(email: localEmail)?.key,
+           derivedKey != account.key {
+            if clixEmail == nil { clixEmail = normalizedEmail(quota.emailByKey[derivedKey]) }
+            if clixProfile == nil { clixProfile = normalizedProfile(quota.profileByKey[derivedKey]) }
+        }
+        let finalEmail = clixEmail ?? normalizedEmail(account.email)
+        return (finalEmail, clixProfile)
+    }
+
     /// 构造约定 B 的账号列表（不含 generated_at，用于变化对比与落盘）。
     static func buildAccounts(
         claudeDisplayed: UsageSnapshot?,
@@ -191,28 +215,32 @@ enum LiveQuotaBuilder {
         if let geminiQuota {
             var seenKeys = Set<String>()
             let sortedGemini = geminiQuota.accounts
-                .filter { $0.account != nil }
+                .compactMap { limits -> (limits: GeminiLimits, account: GeminiAccount, email: String?, profile: String?)? in
+                    guard let account = limits.account else { return nil }
+                    let identity = resolveAgyIdentity(account: account, in: geminiQuota)
+                    return (limits, account, identity.email, identity.profile)
+                }
                 .sorted { a, b in
-                    let pa = a.account.flatMap { geminiQuota.profileByKey[$0.key] } ?? ""
-                    let pb = b.account.flatMap { geminiQuota.profileByKey[$0.key] } ?? ""
+                    let pa = a.profile ?? ""
+                    let pb = b.profile ?? ""
                     if (pa == "default") != (pb == "default") { return pa == "default" }
-                    let ea = a.account?.email ?? a.account?.key ?? ""
-                    let eb = b.account?.email ?? b.account?.key ?? ""
+                    let ea = a.email ?? a.account.key
+                    let eb = b.email ?? b.account.key
                     return ea < eb
                 }
-            for limits in sortedGemini {
-                guard let account = limits.account, seenKeys.insert(account.key).inserted else { continue }
-                let items = limits.limitItems(now: now).filter { $0.scope != "Claude / GPT" }
+            for entry in sortedGemini {
+                guard seenKeys.insert(entry.account.key).inserted else { continue }
+                let items = entry.limits.limitItems(now: now).filter { $0.scope != "Claude / GPT" }
                 let windows = buildWindows(displayed: items,
                                            official: items,
-                                           officialAt: limits.observedAt,
+                                           officialAt: entry.limits.observedAt,
                                            iso: iso)
                 guard !windows.isEmpty else { continue }
                 result.append(.init(
                     tool: "agy",
-                    email: normalizedEmail(account.email),
-                    profile: geminiQuota.profileByKey[account.key],
-                    plan: limits.plan,
+                    email: entry.email,
+                    profile: entry.profile,
+                    plan: entry.limits.plan,
                     windows: windows
                 ))
             }
