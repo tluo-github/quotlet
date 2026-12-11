@@ -16,6 +16,11 @@ enum Clix {
         let path: String
     }
 
+    struct UsageRead {
+        var data: Data?
+        var deferred = false
+    }
+
     /// 约定 A 根字段：区分旧版 clix 与 AgentDesk 的 `desk-cli`（schema 2）。
     struct ReportMetadata: Equatable {
         var usageSchema: Int?
@@ -59,11 +64,7 @@ enum Clix {
         searchDirectories: [String] = CLICapabilityProber.defaultSearchDirectories(),
         fileManager: FileManager = .default
     ) -> ResolvedExecutable? {
-        let deskCLI = (home as NSString).appendingPathComponent(".agent-desk/bin/desk-cli")
-        var isDir: ObjCBool = false
-        if fileManager.fileExists(atPath: deskCLI, isDirectory: &isDir),
-           !isDir.boolValue,
-           fileManager.isExecutableFile(atPath: deskCLI) {
+        if let deskCLI = deskCLIPath(home: home, fileManager: fileManager) {
             return ResolvedExecutable(kind: .deskCLI, path: deskCLI)
         }
         if let clixPath = CLICapabilityProber.findExecutable(named: "clix",
@@ -77,7 +78,15 @@ enum Clix {
     static func executable() -> String? { resolveExecutable()?.path }
 
     /// 当前机器是否装有 AgentDesk 的 `desk-cli`。
-    static var hasDeskCLI: Bool { resolveExecutable()?.kind == .deskCLI }
+    static var hasDeskCLI: Bool { deskCLIPath(home: FileManager.default.homeDirectoryForCurrentUser.path, fileManager: .default) != nil }
+
+    private static func deskCLIPath(home: String, fileManager: FileManager) -> String? {
+        let path = (home as NSString).appendingPathComponent(".agent-desk/bin/desk-cli")
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
+              fileManager.isExecutableFile(atPath: path) else { return nil }
+        return path
+    }
 
     /// 构造 `usage` 子命令参数：`desk-cli` 手动刷新传 `--max-age 60`（防 429），旧 `clix` 保持 `--max-age 15`。
     static func usageArguments(tool: Tool, force: Bool, kind: ProviderKind) -> [String] {
@@ -89,10 +98,39 @@ enum Clix {
     }
 
     /// 运行 `desk-cli` 或 `clix` 的 `usage <tool> --json`。
-    static func usage(_ tool: Tool, force: Bool, timeout: TimeInterval) async -> Data? {
-        guard let resolved = resolveExecutable() else { return nil }
-        let arguments = usageArguments(tool: tool, force: force, kind: resolved.kind)
-        return await GeminiAPI.runCLICommand(executable: resolved.path, arguments: arguments, timeout: timeout)
+    static func usage(_ tool: Tool, force: Bool, timeout: TimeInterval) async -> UsageRead {
+        guard let resolved = resolveExecutable() else { return UsageRead() }
+        let cache = resolved.kind == .deskCLI ? deskCache(tool) : nil
+        return await readUsage(tool, force: force, kind: resolved.kind, cache: cache, defersRefresh: { emails in
+            let provider: Source = tool == .agy ? .gemini : (tool == .claude ? .claude : .codex)
+            return await SharedCloud.shared.defersQuotaRefresh(provider, emails: emails)
+        }, run: { arguments in
+            await GeminiAPI.runCLICommand(executable: resolved.path, arguments: arguments, timeout: timeout)
+        })
+    }
+
+    static func readUsage(_ tool: Tool, force: Bool, kind: ProviderKind, cache: Data?,
+                          defersRefresh: ([String]) async -> Bool, run: ([String]) async -> Data?) async -> UsageRead {
+        if kind == .deskCLI, let cache, let items = section(tool, in: cache)?["accounts"] as? [[String: Any]] {
+            let emails = items.compactMap { SharedQuotaResolver.normalizedEmail($0["email"] as? String) }
+            // desk-cli 按工具查询全部档案，没有单账号刷新开关。保护其中一个账号时，整个工具只读缓存。
+            if !emails.isEmpty, await defersRefresh(emails) { return UsageRead(data: cache, deferred: true) }
+        }
+        guard !Task.isCancelled else { return UsageRead() }
+        let arguments = usageArguments(tool: tool, force: force, kind: kind)
+        return UsageRead(data: await run(arguments))
+    }
+
+    /// 直接读 AgentDesk 原子写入的报告。即使缓存过期，读取文件也不会联网或碰钥匙串。
+    static func deskCache(_ tool: Tool, accountsRoot: URL? = nil) -> Data? {
+        let override = ProcessInfo.processInfo.environment["DESK_ACCOUNTS_HOME"]
+        let root = accountsRoot ?? override.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-desk/accounts")
+        let file = root.appendingPathComponent("usage-\(tool.rawValue).json")
+        guard let data = try? Data(contentsOf: file),
+              let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              report["accounts"] is [[String: Any]] else { return nil }
+        return try? JSONSerialization.data(withJSONObject: ["clix_version": 1, "desk_cli": true, tool.rawValue: report])
     }
 
     /// 取出汇总输出的根元信息（`usage_schema` / `desk_cli`）。必须带 `clix_version` 才认。

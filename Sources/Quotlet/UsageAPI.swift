@@ -281,8 +281,9 @@ enum UsageCache {
         return dir.appendingPathComponent("usage.json")
     }
 
-    static func save(_ data: Data, plan: String?) {
-        let wrapper: [String: Any] = ["plan": plan ?? "", "body": String(decoding: data, as: UTF8.self)]
+    static func save(_ data: Data, plan: String?, observedAt: Date? = nil) {
+        var wrapper: [String: Any] = ["plan": plan ?? "", "body": String(decoding: data, as: UTF8.self)]
+        if let observedAt { wrapper["observed_at"] = observedAt.timeIntervalSince1970 }
         if let out = try? JSONSerialization.data(withJSONObject: wrapper) { try? out.write(to: url) }
     }
 
@@ -292,7 +293,8 @@ enum UsageCache {
               let wrapper = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let body = (wrapper["body"] as? String)?.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+              let date = (wrapper["observed_at"] as? Double).map(Date.init(timeIntervalSince1970:))
+                ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         else { return nil }
         let plan = (wrapper["plan"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return (UsageAPI.parse(root, plan: plan), date)

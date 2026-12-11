@@ -120,15 +120,25 @@ final class Store: ObservableObject {
     /// 其他 Mac 上报的、比本机更新的额度（同一账号的额度是同一份数据）
     var sharedClaude: SharedQuota? {
         let now = Date()
+        let main = claudeClixAccounts.first(where: \.isDefault) ?? claudeClixAccounts.first
+        if usageAPIEnabled, Clix.hasDeskCLI, let email = SharedQuotaResolver.normalizedEmail(main?.email) {
+            return SharedCloud.shared.quota(.claude, email: email, localObservedAt: localClaudeObservedAt, now: now)
+        }
         return SharedCloud.shared.quota(.claude, localObservedAt: localClaudeObservedAt, localLimits: localClaudeRawLimits(now: now), now: now)
     }
     var sharedCodex: SharedQuota? {
         let now = Date()
+        if Clix.hasDeskCLI, let email = SharedQuotaResolver.normalizedEmail(codexClixAccounts.first(where: \.isDefault)?.email) {
+            return SharedCloud.shared.quota(.codex, email: email, localObservedAt: localCodexLimits?.observedAt, now: now)
+        }
         return SharedCloud.shared.quota(.codex, localObservedAt: localCodexLimits?.observedAt, localLimits: localCodexLimits?.limitItems(now: now) ?? [], now: now)
     }
     var sharedGemini: SharedQuota? {
         let now = Date()
         let account = local?.geminiQuota.activeKey ?? local?.geminiLimits?.account?.key ?? "default"
+        if Clix.hasDeskCLI, let email = local?.geminiQuota.emailByKey[account] {
+            return SharedCloud.shared.quota(.gemini, email: email, localObservedAt: local?.geminiLimits?.observedAt, now: now)
+        }
         return SharedCloud.shared.quota(.gemini, account: account, localObservedAt: local?.geminiLimits?.observedAt,
                                         localLimits: local?.geminiLimits?.limitItems(now: now) ?? [], now: now)
     }
@@ -235,7 +245,8 @@ final class Store: ObservableObject {
         }
         quotaEstimator.observe(merged, at: snap.observedAt, messages: local?.messages ?? [])
         Notifier.shared.evaluate(merged)
-        CloudSync.shared.usageUpdated(merged, at: snap.observedAt)
+        // statusLine 没有账号邮箱。有 AgentDesk 时由带账号的官方读数负责上报。
+        if !usageAPIEnabled || !Clix.hasDeskCLI { CloudSync.shared.usageUpdated(merged, at: snap.observedAt) }
         HistoryStore.shared.record(provider: "claude", items: merged.limits, at: snap.observedAt)
         exportLiveQuota(now: now)
     }
@@ -401,8 +412,13 @@ final class Store: ObservableObject {
             let current = key == activeKey
             let live = current || liveKeys.contains(key)
             let hint = throttleByKey[key]?.statusHint(observedAt: cached?.observedAt, now: now)
-            let shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
-                                                 localLimits: cached?.limitItems(now: now) ?? [], now: now)
+            let shared: SharedQuota?
+            if Clix.hasDeskCLI, let email = cached?.account?.email {
+                shared = SharedCloud.shared.quota(.gemini, email: email, localObservedAt: cached?.observedAt, now: now)
+            } else {
+                shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
+                                                  localLimits: cached?.limitItems(now: now) ?? [], now: now)
+            }
             if let shared, let name = cached?.account?.name ?? shared.account_name ?? Optional(String(key.prefix(8))) {
                 return AccountQuota(id: key, name: accountDisplayName(name), plan: shared.plan, observedAt: shared.observedAt,
                                           limits: shared.limitItems(now: now, preserveObserved: !live),
@@ -457,7 +473,7 @@ final class Store: ObservableObject {
             if claudeStatusLineEnabled, let snap = ClaudeStatusLineManager.shared.latest {
                 applyStatusLineSnapshot(snap)
             }
-            if let current = usage, let updatedAt = lastUpdated {
+            if !Clix.hasDeskCLI, let current = usage, let updatedAt = lastUpdated {
                 CloudSync.shared.usageUpdated(current, at: updatedAt)
             }
         } else if claudeStatusLineEnabled, let snap = ClaudeStatusLineManager.shared.latest {
@@ -645,18 +661,21 @@ final class Store: ObservableObject {
     private func refreshCodexClix(force: Bool = false) {
         guard !UserDefaults.standard.bool(forKey: "offline"), !isFetchingCodexClix else { return }
         guard force || Date().timeIntervalSince(lastCodexClixFetchAt) >= 60 else { return }
-        guard Clix.executable() != nil else {
+        guard let executable = Clix.resolveExecutable() else {
             if !codexClixAccounts.isEmpty { codexClixAccounts = [] }
+            CloudSync.shared.codexDeskUsageUpdated(nil)
             return
         }
         isFetchingCodexClix = true
         lastCodexClixFetchAt = Date()
         Task {
             defer { isFetchingCodexClix = false }
-            let data = await Clix.usage(.codex, force: force, timeout: 40)
-            guard let accounts = data.flatMap(Clix.parseCodex(from:)) else { return }
+            let read = await Clix.usage(.codex, force: force, timeout: 40)
+            guard let accounts = read.data.flatMap(Clix.parseCodex(from:)) else { return }
             if accounts != codexClixAccounts { codexClixAccounts = accounts }
-            if let def = accounts.first(where: \.isDefault)?.codexLimits {
+            let main = accounts.first(where: \.isDefault)
+            CloudSync.shared.codexDeskUsageUpdated(executable.kind == .deskCLI ? main : nil)
+            if let def = main?.codexLimits {
                 let now = Date()
                 HistoryStore.shared.record(provider: "codex", items: def.limitItems(now: now), at: def.observedAt)
                 Notifier.shared.evaluate(provider: "Codex", limits: def.limitItems(now: now))
@@ -676,9 +695,10 @@ final class Store: ObservableObject {
         }
         let mainLimits = codexLimits(now: now)
         let mainDefault = codexClixAccounts.first(where: \.isDefault)
-        let mainObserved = sharedCodex?.observedAt ?? localCodexLimits?.observedAt ?? now
-        let mainLive = sharedCodex != nil || (localCodexLimits.map { now.timeIntervalSince($0.observedAt) < 15 * 60 } ?? false)
-        let mainHint = sharedCodex == nil ? mainDefault?.statusHint(now: now) : nil
+        let shared = sharedCodex
+        let mainObserved = shared?.observedAt ?? localCodexLimits?.observedAt ?? now
+        let mainLive = shared != nil || (localCodexLimits.map { now.timeIntervalSince($0.observedAt) < 15 * 60 } ?? false)
+        let mainHint = shared == nil ? mainDefault?.statusHint(now: now) : nil
         let mainNote: String? = mainLimits.isEmpty
             ? (mainHint ?? mainDefault?.error ?? L("暂无额度数据", "No quota data yet", ja: "使用枠データなし", ko: "한도 데이터 없음"))
             : nil
@@ -687,9 +707,16 @@ final class Store: ObservableObject {
                                  plan: codexPlan ?? planTitle(mainDefault?.plan),
                                  observedAt: mainObserved,
                                  limits: mainLimits, isCurrent: false, isLive: mainLive,
-                                 note: mainNote, statusHint: mainHint)]
+                                 sharedDeviceName: shared.map { $0.device_name ?? "Mac" }, note: mainNote, statusHint: mainHint)]
         for account in extras {
             let observedAt = account.lastSuccessAt ?? account.observedAt ?? .distantPast
+            if Clix.hasDeskCLI, let email = account.email,
+               let remote = SharedCloud.shared.quota(.codex, email: email, localObservedAt: observedAt, now: now) {
+                rows.append(AccountQuota(id: "codex-\(account.profile)", name: account.profile,
+                                         plan: remote.plan, observedAt: remote.observedAt, limits: remote.limitItems(now: now),
+                                         isCurrent: false, isLive: true, sharedDeviceName: remote.device_name ?? "Mac"))
+                continue
+            }
             let live = !account.stale && now.timeIntervalSince(observedAt) < 15 * 60
             let limits = account.limits(now: now)
             let hint = account.statusHint(now: now)
@@ -715,9 +742,9 @@ final class Store: ObservableObject {
         isFetchingClaudeClix = true
         Task {
             defer { isFetchingClaudeClix = false }
-            let data = await Clix.usage(.claude, force: force, timeout: 40)
+            let read = await Clix.usage(.claude, force: force, timeout: 40)
             guard usageAPIEnabled else { return }
-            let accounts = data.flatMap(Clix.parseClaude(from:)) ?? []
+            let accounts = read.data.flatMap(Clix.parseClaude(from:)) ?? []
             if accounts != claudeClixAccounts { claudeClixAccounts = accounts }
             exportLiveQuota(now: Date())
         }
@@ -733,13 +760,22 @@ final class Store: ObservableObject {
         let mainHint = claudeStatusHint(now: now)
         let mainLimits = main?.limits ?? []
         let mainNote: String? = mainLimits.isEmpty ? (mainHint ?? errorMessage) : nil
+        let shared = sharedClaude
         var rows = [AccountQuota(id: "claude-default",
                                  name: L("主账号", "Main", ja: "メイン", ko: "기본 계정"),
-                                 plan: planTitle(main?.plan), observedAt: lastUpdated ?? now,
-                                 limits: mainLimits, isCurrent: false, isLive: !claudeIsStale,
+                                 plan: planTitle(main?.plan), observedAt: shared?.observedAt ?? lastUpdated ?? now,
+                                 limits: mainLimits, isCurrent: false, isLive: shared != nil || !claudeIsStale,
+                                 sharedDeviceName: shared.map { $0.device_name ?? "Mac" },
                                  note: mainNote, statusHint: mainHint)]
         for account in extras {
             let observedAt = account.lastSuccessAt ?? account.observedAt ?? .distantPast
+            if Clix.hasDeskCLI, let email = account.email,
+               let remote = SharedCloud.shared.quota(.claude, email: email, localObservedAt: observedAt, now: now) {
+                rows.append(AccountQuota(id: "claude-\(account.profile)", name: account.profile,
+                                         plan: planTitle(remote.plan), observedAt: remote.observedAt, limits: remote.limitItems(now: now),
+                                         isCurrent: false, isLive: true, sharedDeviceName: remote.device_name ?? "Mac"))
+                continue
+            }
             // 15 分钟内成功读到的算实时；更早的显示数据时间（例如凭据过期，沿用上次的数据）
             let live = !account.stale && now.timeIntervalSince(observedAt) < 15 * 60
             let hint = account.statusHint(now: now)
@@ -820,9 +856,9 @@ final class Store: ObservableObject {
         let generation = apiGeneration
         usageTask = Task {
             defer { if generation == apiGeneration { isLoading = false } }
-            let data = await Clix.usage(.claude, force: force, timeout: 40)
+            let read = await Clix.usage(.claude, force: force, timeout: 40)
             guard !Task.isCancelled, usageAPIEnabled, generation == apiGeneration else { return }
-            guard let accounts = data.flatMap(Clix.parseClaude(from:)) else {
+            guard let accounts = read.data.flatMap(Clix.parseClaude(from:)) else {
                 if usage == nil {
                     errorMessage = L("从 desk-cli 获取 Claude 额度失败，稍后自动重试。",
                                      "Failed to read Claude quota from desk-cli; will retry shortly.",
@@ -832,6 +868,8 @@ final class Store: ObservableObject {
                 return
             }
             let now = Date()
+            let previouslyApplied = claudeLastSuccessAt
+            let previousMain = claudeClixAccounts.first(where: \.isDefault) ?? claudeClixAccounts.first
             if accounts != claudeClixAccounts { claudeClixAccounts = accounts }
             guard let main = accounts.first(where: \.isDefault) ?? accounts.first else {
                 exportLiveQuota(now: now)
@@ -846,8 +884,13 @@ final class Store: ObservableObject {
             needsProxyHint = false
 
             if let apiSnap = main.snapshot, !apiSnap.limits.isEmpty {
-                if let rawData = main.rawUsageData { UsageCache.save(rawData, plan: main.plan) }
                 let observedAt = main.lastSuccessAt ?? main.observedAt ?? now
+                if read.deferred, usage != nil, previousMain?.email == main.email,
+                   let previouslyApplied, observedAt <= previouslyApplied {
+                    exportLiveQuota(now: now)
+                    return
+                }
+                if let rawData = main.rawUsageData { UsageCache.save(rawData, plan: main.plan, observedAt: observedAt) }
                 let sample = await scanner.scan(days: Self.scanDays)
                 guard !Task.isCancelled, usageAPIEnabled, generation == apiGeneration else { return }
                 let fresh: UsageSnapshot
@@ -862,7 +905,11 @@ final class Store: ObservableObject {
                 let hasHint = main.statusHint(now: now) != nil
                 errorMessage = hasHint ? nil : main.error
                 Notifier.shared.evaluate(fresh)
-                CloudSync.shared.usageUpdated(fresh, at: observedAt)
+                if let email = SharedQuotaResolver.normalizedEmail(main.email), main.lastSuccessAt != nil || main.observedAt != nil {
+                    CloudSync.shared.usageUpdated(apiSnap, at: observedAt, accountKey: SharedQuotaResolver.accountKey(for: email))
+                } else {
+                    CloudSync.shared.usageUpdated(fresh, at: observedAt)
+                }
                 HistoryStore.shared.record(provider: "claude", items: fresh.limits, at: observedAt)
             } else {
                 let hint = main.statusHint(now: now)
@@ -988,9 +1035,19 @@ final class Store: ObservableObject {
             defer { if generation == apiGeneration { isTesting = false } }
             let start = Date()
             if Clix.hasDeskCLI {
-                let data = await Clix.usage(.claude, force: true, timeout: 40)
+                let read = await Clix.usage(.claude, force: true, timeout: 40)
                 guard !Task.isCancelled, usageAPIEnabled, generation == apiGeneration else { return }
-                guard let accounts = data.flatMap(Clix.parseClaude(from:)),
+                if read.deferred {
+                    if let accounts = read.data.flatMap(Clix.parseClaude(from:)), accounts != claudeClixAccounts {
+                        claudeClixAccounts = accounts
+                    }
+                    connectionTest = (false, L("其他 Mac 已提供额度或仍在冷却，本机暂缓连接测试。",
+                                               "Another Mac has reported quota or is cooling down. The local connection test was deferred.",
+                                               ja: "別の Mac から使用枠が報告されたか、待機期間中のため、接続テストを延期しました。",
+                                               ko: "다른 Mac에서 한도를 보고했거나 대기 중이라 연결 테스트를 보류했습니다."))
+                    return
+                }
+                guard let accounts = read.data.flatMap(Clix.parseClaude(from:)),
                       let main = accounts.first(where: \.isDefault) ?? accounts.first else {
                     connectionTest = (false, L("通过 desk-cli 获取 Claude 额度失败。",
                                                "Failed to fetch Claude quota via desk-cli.",

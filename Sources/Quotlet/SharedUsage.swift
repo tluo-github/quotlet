@@ -1,8 +1,9 @@
 import Combine
+import CryptoKit
 import Foundation
 
 // 多台 Mac 共享额度与今日用量：
-// - 每台 Mac 照常只上报本机读到的数据（CloudSync），这里下载的云端快照只用于显示，不再回传，避免重复统计。
+// - 每台 Mac 照常只上报本机读到的数据（CloudSync），云端快照用于显示和协调刷新，不再回传。
 // - 同一服务账号的 5 小时 / 每周额度是同一份数据，取各台 Mac 中采集时间最新的一份，不能相加。
 // - 例如只装了 Antigravity CLI 的 Mac 读不到 Gemini 额度，就显示另一台装了 Antigravity 的 Mac 上报的额度。
 
@@ -16,9 +17,24 @@ struct SharedQuota: Decodable, Identifiable {
     let plan: String?
     let fetched_at: Double
     let limits: [SharedLimit]
+    private let cooldown_until: Cooldown?
 
     var id: String { provider + ":" + (account_key ?? "default") }
     var observedAt: Date { Date(timeIntervalSince1970: fetched_at / 1000) }
+    var cooldownUntil: Date? { cooldown_until?.date }
+
+    private struct Cooldown: Decodable {
+        let date: Date?
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let milliseconds = try? value.decode(Double.self) {
+                date = Date(timeIntervalSince1970: milliseconds / 1000)
+            } else {
+                date = Clix.parseISODate(try? value.decode(String.self))
+            }
+        }
+    }
 
     /// 与本机 Codex 逻辑一致：已过重置时间的窗口按 0% 显示。
     func limitItems(now: Date, preserveObserved: Bool = false) -> [LimitItem] {
@@ -102,6 +118,44 @@ struct SharedOverview: Decodable {
 }
 
 enum SharedQuotaResolver {
+    static func normalizedEmail(_ raw: String?) -> String? {
+        guard let email = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
+              !email.contains(where: \.isWhitespace) else { return nil }
+        return email
+    }
+
+    static func accountKey(for email: String) -> String {
+        SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func accountKeys(for emails: [String]) -> Set<String> {
+        Set(emails.compactMap(normalizedEmail).flatMap { [$0, accountKey(for: $0)] })
+    }
+
+    static func defersRefresh(_ rows: [SharedQuota], provider: Source, emails: [String],
+                              deviceID: String, macIDs: Set<String>, now: Date) -> Bool {
+        let keys = accountKeys(for: emails)
+        return rows.contains { row in
+            guard row.provider == provider.rawValue, row.device_id != deviceID, macIDs.contains(row.device_id),
+                  let key = row.account_key?.lowercased(), keys.contains(key) else { return false }
+            if let until = row.cooldownUntil, until > now { return true }
+            let age = now.timeIntervalSince(row.observedAt)
+            return !row.limits.isEmpty && age >= 0 && age < 5 * 60
+        }
+    }
+
+    static func newestForEmail(_ rows: [SharedQuota], provider: Source, email: String,
+                               localObservedAt: Date?, excludingDevice: String?, now: Date) -> SharedQuota? {
+        let keys = accountKeys(for: [email])
+        return rows.filter { row in
+            guard row.provider == provider.rawValue, row.device_id != excludingDevice, !row.limits.isEmpty,
+                  let key = row.account_key?.lowercased(), keys.contains(key) else { return false }
+            return row.observedAt <= now && row.observedAt > (localObservedAt ?? .distantPast)
+        }.max { $0.fetched_at < $1.fetched_at }
+    }
+
     /// 返回比本机更新的其他 Mac 快照；本机更新、没有其他 Mac 数据、或远端数据在同一周期内反而落后于本机时返回 nil（用本机数据）。
     static func newest(_ rows: [SharedQuota], provider: String, account: String = "default",
                        localObservedAt: Date?, excludingDevice: String?,
@@ -172,23 +226,29 @@ final class SharedCloud: ObservableObject {
     @Published private(set) var macCount = 0
 
     private var timer: Timer?
-    private var fetching = false
+    private var overviewTask: Task<Void, Never>?
+    private var overviewToken: String?
     private var fetchingThroughput = false
     private var lastFetch = Date.distantPast
+    private var lastOverviewRequest = Date.distantPast
     private var lastThroughputFetch = Date.distantPast
     private var userWatch: AnyCancellable?
     private static let interval: TimeInterval = 120
     private static let throughputInterval: TimeInterval = 4
 
     private init() {
-        userWatch = Cloud.shared.$user.map { $0?.id }.removeDuplicates().sink { [weak self] _ in
+        userWatch = Cloud.shared.$user.map { $0?.id }.removeDuplicates().dropFirst().sink { [weak self] _ in
             Task { @MainActor in
+                self?.overviewTask?.cancel()
+                self?.overviewTask = nil
+                self?.overviewToken = nil
                 self?.quotas = []
                 self?.today = nil
                 self?.devices = []
                 self?.throughputs = []
                 self?.macCount = 0
                 self?.lastFetch = .distantPast
+                self?.lastOverviewRequest = .distantPast
                 self?.lastThroughputFetch = .distantPast
                 self?.refresh()
             }
@@ -196,6 +256,7 @@ final class SharedCloud: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        refresh()
     }
 
     /// 跨设备合并只在多台桌面设备（Mac / Windows）时有意义
@@ -227,6 +288,33 @@ final class SharedCloud: ObservableObject {
                                           localLimits: localLimits, now: now)
     }
 
+    func quota(_ provider: Source, email: String, localObservedAt: Date?, now: Date) -> SharedQuota? {
+        guard CloudSync.shared.isActive, tokenMatchesOverview else { return nil }
+        return SharedQuotaResolver.newestForEmail(quotas, provider: provider, email: email,
+                                                   localObservedAt: localObservedAt, excludingDevice: Cloud.shared.deviceId, now: now)
+    }
+
+    func defersQuotaRefresh(_ provider: Source, emails: [String]) async -> Bool {
+        guard CloudSync.shared.isActive, let token = Cloud.shared.token, !emails.isEmpty else { return false }
+        if shouldDeferFromOverview(provider, emails: emails) { return true }
+        // 准备去问官方时查一次最新概览，几家工具同时刷新时共用同一个请求。
+        if Date().timeIntervalSince(lastOverviewRequest) >= 5 { requestOverview(token: token) }
+        await overviewTask?.value
+        return shouldDeferFromOverview(provider, emails: emails)
+    }
+
+    private func shouldDeferFromOverview(_ provider: Source, emails: [String]) -> Bool {
+        guard CloudSync.shared.isActive, tokenMatchesOverview, let deviceID = Cloud.shared.deviceId else { return false }
+        let macIDs = Set(devices.filter { $0.kind == nil || $0.kind == "mac" }.map(\.id))
+        return SharedQuotaResolver.defersRefresh(quotas, provider: provider, emails: emails,
+                                                 deviceID: deviceID, macIDs: macIDs, now: Date())
+    }
+
+    private var tokenMatchesOverview: Bool {
+        guard let overviewToken else { return false }
+        return Cloud.shared.token == overviewToken
+    }
+
     /// 只有今天的日期与本机一致时才用（跨过午夜后等下一次拉取）
     func todayTotal(now: Date) -> SharedToday? {
         guard CloudSync.shared.isActive, hasOtherMacs, let today, today.day == Self.dayString(now) else { return nil }
@@ -234,17 +322,24 @@ final class SharedCloud: ObservableObject {
     }
 
     func refresh(force: Bool = false) {
-        guard CloudSync.shared.isActive, let token = Cloud.shared.token, !fetching else { return }
+        guard CloudSync.shared.isActive, let token = Cloud.shared.token else { return }
         if !force && Date().timeIntervalSince(lastFetch) < Self.interval - 5 { return }
-        fetching = true
         lastFetch = Date()
         ProjectRulesStore.shared.syncFromCloud()
+        requestOverview(token: token)
+    }
+
+    private func requestOverview(token: String) {
+        guard overviewTask == nil else { return }
+        lastOverviewRequest = Date()
         let day = Self.dayString(Date())
-        Task {
-            defer { fetching = false }
+        overviewTask = Task {
+            defer { if !Task.isCancelled { overviewTask = nil } }
             guard let (data, status) = try? await Cloud.request("GET", "/api/overview?day=\(day)", token: token),
+                  !Task.isCancelled, Cloud.shared.token == token,
                   status == 200,
                   let o = try? JSONDecoder().decode(SharedOverview.self, from: data) else { return }
+            overviewToken = token
             quotas = o.usage
             today = o.today
             devices = o.devices
