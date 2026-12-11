@@ -38,7 +38,8 @@ final class CloudSync: ObservableObject {
     @Published private(set) var lastSyncAt: Date?
     @Published private(set) var lastError: String?
 
-    private var usage: (snapshot: UsageSnapshot, at: Date)?
+    private var usage: (snapshot: UsageSnapshot, at: Date, accountKey: String?)?
+    private var codexDeskUsage: (limits: CodexLimits, accountKey: String)?
     private var local: LocalSnapshot?
 
     private var sentUsage: [String: String] = [:]
@@ -88,8 +89,19 @@ final class CloudSync: ObservableObject {
 
     // MARK: Store 调用
 
-    func usageUpdated(_ u: UsageSnapshot, at: Date) {
-        usage = (u, at)
+    func usageUpdated(_ u: UsageSnapshot, at: Date, accountKey: String? = nil) {
+        usage = (u, at, accountKey)
+        kick()
+    }
+
+    func codexDeskUsageUpdated(_ account: Clix.CodexAccount?) {
+        var next: (limits: CodexLimits, accountKey: String)?
+        if let limits = account?.codexLimits, let email = SharedQuotaResolver.normalizedEmail(account?.email),
+           account?.lastSuccessAt != nil || account?.observedAt != nil {
+            next = (limits, SharedQuotaResolver.accountKey(for: email))
+        }
+        guard next?.limits != codexDeskUsage?.limits || next?.accountKey != codexDeskUsage?.accountKey else { return }
+        codexDeskUsage = next
         kick()
     }
 
@@ -168,8 +180,8 @@ final class CloudSync: ObservableObject {
                 pendingEvents.removeFirst(min(batch.count, pendingEvents.count))
                 sent = true
             }
-            if let (u, at) = usage {
-                let (payload, sig) = Self.usagePayload(u, at: at, provider: "claude")
+            if let (u, at, key) = usage {
+                let (payload, sig) = Self.usagePayload(u, at: at, provider: "claude", accountKey: key, includeObservedAt: key != nil)
                 if sig != sentUsage["claude"] {
                     try await send("PUT", "/api/ingest/usage", payload, token: token)
                     sentUsage["claude"] = sig
@@ -177,9 +189,12 @@ final class CloudSync: ObservableObject {
                 }
             }
             if let l = local {
-                if let c = l.codexLimits {
-                    let snapshot = UsageSnapshot(limits: c.limitItems(now: Date()), breakdown: [], breakdownStart: nil, extra: nil, plan: c.planTitle)
-                    let (payload, sig) = Self.usagePayload(snapshot, at: c.observedAt, provider: "codex")
+                let desk = codexDeskUsage
+                if let c = desk?.limits ?? l.codexLimits {
+                    let snapshot = UsageSnapshot(limits: c.limitItems(now: desk == nil ? Date() : c.observedAt),
+                                                 breakdown: [], breakdownStart: nil, extra: nil, plan: c.planTitle)
+                    let (payload, sig) = Self.usagePayload(snapshot, at: c.observedAt, provider: "codex",
+                                                          accountKey: desk?.accountKey, includeObservedAt: desk != nil)
                     if sentUsage["codex"] != sig {
                         try await send("PUT", "/api/ingest/usage", payload, token: token)
                         sentUsage["codex"] = sig
@@ -195,7 +210,10 @@ final class CloudSync: ObservableObject {
                     let account = supportsGeminiAccounts ? g.account : nil
                     let snapshot = UsageSnapshot(limits: g.limitItems(now: g.observedAt), breakdown: [],
                                                  breakdownStart: nil, extra: nil, plan: g.planTitle)
-                    let (payload, sig) = Self.usagePayload(snapshot, at: g.observedAt, provider: "gemini", account: account)
+                    let deskObservation = account.map { l.geminiQuota.throttleByKey[$0.key]?.lastSuccessAt == g.observedAt } ?? false
+                    let (payload, sig) = Self.usagePayload(snapshot, at: g.observedAt, provider: "gemini",
+                                                          accountKey: account?.key, accountName: account?.name,
+                                                          includeObservedAt: deskObservation)
                     let key = "gemini:" + (account?.key ?? "default")
                     if sentUsage[key] != sig {
                         try await send("PUT", "/api/ingest/usage", payload, token: token)
@@ -334,7 +352,8 @@ final class CloudSync: ObservableObject {
         return String(decoding: d, as: UTF8.self)
     }
 
-    private static func usagePayload(_ u: UsageSnapshot, at: Date, provider: String, account: GeminiAccount? = nil) -> ([String: Any], String) {
+    static func usagePayload(_ u: UsageSnapshot, at: Date, provider: String, accountKey: String? = nil,
+                             accountName: String? = nil, includeObservedAt: Bool = false) -> ([String: Any], String) {
         let limits: [[String: Any]] = u.limits.map { l in
             var d: [String: Any] = ["kind": l.kind, "title": l.title, "percent": l.percent]
             if let s = l.scope { d["scope"] = s }
@@ -344,13 +363,12 @@ final class CloudSync: ObservableObject {
         }
         var payload: [String: Any] = ["provider": provider, "limits": limits, "fetched_at": ms(at)]
         if let plan = u.plan { payload["plan"] = plan }
-        if let account {
-            payload["account_key"] = account.key
-            payload["account_name"] = account.name
-        }
-        // 额度变更立即上传；数值不变时每 15 分钟补一条采样，保留可读的历史趋势。
+        if let accountKey { payload["account_key"] = accountKey }
+        if let accountName { payload["account_name"] = accountName }
+        // AgentDesk 的成功采集时间参与去重，同样的额度再查成功也能让另一台 Mac 看见；服务端仍按原频率归档历史。
         let sigLimits = limits.map { $0.filter { $0.key != "title" } }
-        let sig = signature(["plan": u.plan ?? "", "limits": sigLimits, "sample": Int(at.timeIntervalSince1970 / 900)])
+        let sig = signature(["plan": u.plan ?? "", "limits": sigLimits, "account_key": accountKey ?? "default",
+                             "sample": includeObservedAt ? ms(at) : Int64(at.timeIntervalSince1970 / 900)])
         return (payload, sig)
     }
 

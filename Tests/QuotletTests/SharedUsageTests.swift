@@ -3,13 +3,140 @@ import XCTest
 
 final class SharedUsageTests: XCTestCase {
     private func quota(_ device: String, _ provider: String, at seconds: Double, percent: Double = 40,
-                       resetsAt: Double? = nil, account: String? = nil) -> SharedQuota {
-        let json: [String: Any] = [
+                       resetsAt: Double? = nil, account: String? = nil, cooldownUntil: String? = nil,
+                       hasLimits: Bool = true) -> SharedQuota {
+        var json: [String: Any] = [
             "device_id": device, "device_name": "Mac " + device, "provider": provider,
             "account_key": account ?? "default", "plan": "Pro", "fetched_at": seconds * 1000,
             "limits": [["kind": "session", "title": "5h", "percent": percent, "resets_at": (resetsAt ?? seconds + 3600) * 1000]],
         ]
+        if let cooldownUntil { json["cooldown_until"] = cooldownUntil }
+        if !hasLimits { json["limits"] = [] as [String] }
         return try! JSONDecoder().decode(SharedQuota.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testDeskRefreshUsesCacheUntilOtherMacSnapshotReachesFiveMinutes() async throws {
+        let email = "claude@example.com"
+        let key = SharedQuotaResolver.accountKey(for: email)
+        let observed = Date(timeIntervalSince1970: 1_800_000_000)
+        let rows = [quota("me", "claude", at: 1_800_000_200, account: key),
+                    quota("other", "claude", at: 1_800_000_000, account: key)]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let deskReport = Data("""
+        {"generated_at":"2027-01-15T08:00:00Z","accounts":[
+          {"profile":"default","email":"Claude@Example.COM"},
+          {"profile":"work","email":"other@example.com"}
+        ]}
+        """.utf8)
+        try deskReport.write(to: directory.appendingPathComponent("usage-claude.json"))
+        let cache = try XCTUnwrap(Clix.deskCache(.claude, accountsRoot: directory))
+
+        for (age, force) in [(299.0, false), (299.0, true), (300.0, false), (301.0, true)] {
+            var calls: [[String]] = []
+            let result = await Clix.readUsage(.claude, force: force, kind: .deskCLI, cache: cache, defersRefresh: { emails in
+                XCTAssertEqual(emails, [email, "other@example.com"])
+                return SharedQuotaResolver.defersRefresh(rows, provider: .claude, emails: emails, deviceID: "me",
+                                                         macIDs: ["me", "other"], now: observed.addingTimeInterval(age))
+            }, run: { arguments in
+                calls.append(arguments)
+                return Data("已运行".utf8)
+            })
+            XCTAssertEqual(result.deferred, age < 300)
+            if age < 300 {
+                XCTAssertEqual(result.data, cache)
+                XCTAssertTrue(calls.isEmpty)
+            } else {
+                XCTAssertEqual(calls, [force ? ["usage", "claude", "--json", "--max-age", "60"] : ["usage", "claude", "--json"]])
+            }
+        }
+    }
+
+    func testCooldownStopsDeskRefreshUntilDeadlineEvenWithoutQuotaValues() async {
+        let observed = Date(timeIntervalSince1970: 1_800_000_000)
+        let until = observed.addingTimeInterval(900)
+        let rows = [quota("other", "codex", at: observed.timeIntervalSince1970, account: "WORK@EXAMPLE.COM",
+                          cooldownUntil: Clix.iso.string(from: until), hasLimits: false)]
+        let cache = Data("""
+        {"clix_version":1,"codex":{"accounts":[{"profile":"default","email":"work@example.com"}]}}
+        """.utf8)
+        for now in [until.addingTimeInterval(-1), until] {
+            var launches = 0
+            let read = await Clix.readUsage(.codex, force: true, kind: .deskCLI, cache: cache, defersRefresh: { emails in
+                SharedQuotaResolver.defersRefresh(rows, provider: .codex, emails: emails, deviceID: "me",
+                                                  macIDs: ["me", "other"], now: now)
+            }, run: { _ in
+                launches += 1
+                return nil
+            })
+            XCTAssertEqual(read.deferred, now < until)
+            XCTAssertEqual(launches, now < until ? 0 : 1)
+        }
+    }
+
+    func testUnrelatedOrUnidentifiedSnapshotsNeverDeferRefresh() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let at = now.timeIntervalSince1970
+        let email = "one@example.com"
+        let rows = [quota("me", "claude", at: at, account: email),
+                    quota("windows", "claude", at: at, account: email),
+                    quota("other", "codex", at: at, account: email),
+                    quota("other", "claude", at: at, account: "two@example.com"),
+                    quota("other", "claude", at: at),
+                    quota("other", "claude", at: at + 300, account: email)]
+        XCTAssertFalse(SharedQuotaResolver.defersRefresh(rows, provider: .claude, emails: [email], deviceID: "me",
+                                                         macIDs: ["me", "other"], now: now))
+        XCTAssertNil(rows[4].cooldownUntil)
+    }
+
+    func testLegacyClixAndMissingDeskCacheKeepExistingCommandArguments() async {
+        let cache = Data("""
+        {"clix_version":1,"agy":{"accounts":[{"profile":"work","email":"one@example.com"}]}}
+        """.utf8)
+        let cases: [(Clix.ProviderKind, Data?, String)] = [(.clix, cache, "15"), (.deskCLI, nil, "60")]
+        for (kind, data, age) in cases {
+            let read = await Clix.readUsage(.agy, force: true, kind: kind, cache: data, defersRefresh: { _ in
+                XCTFail("应直接执行原命令")
+                return true
+            }, run: { arguments in
+                XCTAssertEqual(arguments, ["usage", "agy", "--json", "--max-age", age])
+                return cache
+            })
+            XCTAssertFalse(read.deferred)
+            XCTAssertEqual(read.data, cache)
+        }
+    }
+
+    func testNamedSnapshotDisplayUsesNewerReadingForSameEmail() {
+        let now = Date(timeIntervalSince1970: 1800)
+        let rows = [quota("me", "claude", at: 1700, account: "work@example.com"),
+                    quota("other", "claude", at: 1500, percent: 12, account: "WORK@EXAMPLE.COM"),
+                    quota("other", "claude", at: 1600, account: "different@example.com")]
+        let cloud = SharedQuotaResolver.newestForEmail(rows, provider: .claude, email: "work@example.com",
+                                                        localObservedAt: Date(timeIntervalSince1970: 1400),
+                                                        excludingDevice: "me", now: now)
+        XCTAssertEqual(cloud?.limitItems(now: now).first?.percent, 12)
+        XCTAssertNil(SharedQuotaResolver.newestForEmail(rows, provider: .claude, email: "work@example.com",
+                                                       localObservedAt: Date(timeIntervalSince1970: 1550),
+                                                       excludingDevice: "me", now: now))
+    }
+
+    @MainActor
+    func testDeskObservationUploadsNewTimestampEvenWhenQuotaIsUnchanged() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let snapshot = quota("me", "claude", at: now.timeIntervalSince1970).snapshot(now: now)
+        let key = SharedQuotaResolver.accountKey(for: "claude@example.com")
+        let (first, firstSignature) = CloudSync.usagePayload(snapshot, at: now, provider: "claude", accountKey: key,
+                                                             includeObservedAt: true)
+        let (_, sameSignature) = CloudSync.usagePayload(snapshot, at: now, provider: "claude", accountKey: key,
+                                                        includeObservedAt: true)
+        let (_, laterSignature) = CloudSync.usagePayload(snapshot, at: now.addingTimeInterval(60), provider: "claude",
+                                                         accountKey: key, includeObservedAt: true)
+        XCTAssertEqual(first["account_key"] as? String, key)
+        XCTAssertEqual(first["fetched_at"] as? Int64, 1_800_000_000_000)
+        XCTAssertEqual(firstSignature, sameSignature)
+        XCTAssertNotEqual(firstSignature, laterSignature)
     }
 
     func testResolverUsesNewestOtherMacOnlyWhenNewerThanLocal() {
@@ -60,12 +187,13 @@ final class SharedUsageTests: XCTestCase {
     func testOverviewDecodesAllDeviceRows() throws {
         let json = """
         {"now":1,"usage":[{"device_id":"a","provider":"gemini","account_key":"default","device_name":"Mac A","plan":null,
-          "limits":[{"kind":"session","percent":12.5}],"fetched_at":1000}],
+          "limits":[{"kind":"session","percent":12.5}],"fetched_at":1000,"cooldown_until":5000}],
          "shared_usage":[],"today":{"day":"2026-11-22","tokens_in":1,"tokens_out":2,"tokens_cache_read":3,"tokens_cache_write":4,"requests":5,"total":10},
          "devices":[{"id":"a","name":"Mac A","online":true,"remote_enabled":false},{"id":"b","name":"Mac B","online":false}],"sessions":[]}
         """
         let o = try JSONDecoder().decode(SharedOverview.self, from: Data(json.utf8))
         XCTAssertEqual(o.usage.first?.limits.first?.percent, 12.5)
+        XCTAssertEqual(o.usage.first?.cooldownUntil, Date(timeIntervalSince1970: 5))
         XCTAssertEqual(o.today?.tokens.total, 10)
         XCTAssertEqual(o.devices.count, 2)
     }

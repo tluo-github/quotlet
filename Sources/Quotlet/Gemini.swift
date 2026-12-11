@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SQLite3
 
@@ -24,12 +23,9 @@ struct GeminiAccount: Equatable {
     }
 
     init?(email address: String) {
-        let email = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
-              !email.contains(where: \.isWhitespace) else { return nil }
-        let key = SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.init(key: key, name: String(parts[0]), email: email)
+        guard let email = SharedQuotaResolver.normalizedEmail(address) else { return nil }
+        let name = String(email.prefix { $0 != "@" })
+        self.init(key: SharedQuotaResolver.accountKey(for: email), name: name, email: email)
     }
 
     /// 等价判断保持按 key 与 name，避免旧缓存（无 email）与实时读取（含 email）被判为不同账号。
@@ -830,6 +826,7 @@ enum GeminiAPI {
         var profileByKey: [String: String] = [:]
         var emailByKey: [String: String] = [:]
         var throttleByKey: [String: Clix.AccountThrottle] = [:]
+        var deferred = false
     }
 
     /// 解析 clix / desk-cli 汇总输出里的 agy 部分：
@@ -873,12 +870,13 @@ enum GeminiAPI {
             return recent
         }
         lock.withLock { lastClixAgyFetchAt = Date() }
-        guard let data = await Clix.usage(.agy, force: force, timeout: 75),
-              let read = parseClixAgyReport(from: data),
+        let usage = await Clix.usage(.agy, force: force, timeout: 75)
+        guard let data = usage.data, var read = parseClixAgyReport(from: data),
               !read.accounts.isEmpty || read.keychainAccount != nil || !read.emailByKey.isEmpty || !read.profileByKey.isEmpty else {
             lock.withLock { lastClixAgyRead = nil }
             return nil
         }
+        read.deferred = usage.deferred
         lock.withLock { lastClixAgyRead = read }
         return read
     }
@@ -950,7 +948,8 @@ enum GeminiAPI {
         let hasHub = !hubBuckets.isEmpty
         let cliKnownDiffFromHub = hasHub && cliLogAuth?.account != nil && cliLogAuth?.account != hubAccount
         let cliNeedsProbeWithoutLog = hasHub && cliLogAuth == nil && latestCLIActivity != nil
-        let wantsCLI = (!hasHub || cliKnownDiffFromHub || cliNeedsProbeWithoutLog) && clixAgy?.keychainAccount == nil
+        let wantsCLI = (!hasHub || cliKnownDiffFromHub || cliNeedsProbeWithoutLog)
+            && clixAgy?.keychainAccount == nil && clixAgy?.deferred != true
 
         var cliBuckets: [GeminiLimits.Bucket] = []
         var cliAccount: GeminiAccount? = nil
