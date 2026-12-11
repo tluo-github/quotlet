@@ -1,10 +1,39 @@
 import Foundation
 
-/// clix（https://github.com/tluo-github/clix）：可选的多账号中间层，让编程 CLI 的多个账号同时使用。
-/// 装了它时，Quotlet 通过 `clix usage <工具> --json` 拿到所有档案的额度；没装则一切照旧。
+/// AgentDesk（desk-cli）与 clix（https://github.com/tluo-github/clix）：
+/// 可选的多账号额度中间层。优先使用 `~/.agent-desk/bin/desk-cli`，找不到再找 `clix`，都没有则保持原有行为。
 /// 输出里必须带 clix_version 才认，防止误用别的同名程序。
 enum Clix {
     enum Tool: String { case claude, codex, agy }
+
+    enum ProviderKind: Equatable {
+        case deskCLI
+        case clix
+    }
+
+    struct ResolvedExecutable: Equatable {
+        let kind: ProviderKind
+        let path: String
+    }
+
+    /// 约定 A 根字段：区分旧版 clix 与 AgentDesk 的 `desk-cli`（schema 2）。
+    struct ReportMetadata: Equatable {
+        var usageSchema: Int?
+        var isDeskCLI: Bool
+    }
+
+    /// 约定 A 账号级限频 / 冷却状态。
+    struct AccountThrottle: Equatable {
+        var lastSuccessAt: Date? = nil
+        var stale: Bool = false
+        var cooldownUntil: Date? = nil
+        var nextFetchAfter: Date? = nil
+
+        func statusHint(observedAt: Date?, now: Date) -> String? {
+            Clix.statusHint(stale: stale, cooldownUntil: cooldownUntil,
+                            lastSuccessAt: lastSuccessAt, observedAt: observedAt, now: now)
+        }
+    }
 
     static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -12,13 +41,67 @@ enum Clix {
         return f
     }()
 
-    static func executable() -> String? { CLICapabilityProber.findExecutable(named: "clix") }
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 
-    /// 运行 `clix usage <tool> --json`。clix 自带缓存（默认 90 秒）；手动刷新时要求 15 秒内的数据。
+    /// 解析精确到秒的 ISO8601 时间（兼容带或不带小数秒）。
+    static func parseISODate(_ raw: Any?) -> Date? {
+        guard let str = raw as? String, !str.isEmpty else { return nil }
+        return iso.date(from: str) ?? isoFractional.date(from: str)
+    }
+
+    /// 优先查找 `~/.agent-desk/bin/desk-cli`，找不到再查 PATH / 常见目录里的 `clix`。
+    static func resolveExecutable(
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        searchDirectories: [String] = CLICapabilityProber.defaultSearchDirectories(),
+        fileManager: FileManager = .default
+    ) -> ResolvedExecutable? {
+        let deskCLI = (home as NSString).appendingPathComponent(".agent-desk/bin/desk-cli")
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: deskCLI, isDirectory: &isDir),
+           !isDir.boolValue,
+           fileManager.isExecutableFile(atPath: deskCLI) {
+            return ResolvedExecutable(kind: .deskCLI, path: deskCLI)
+        }
+        if let clixPath = CLICapabilityProber.findExecutable(named: "clix",
+                                                             searchDirectories: searchDirectories,
+                                                             fileManager: fileManager) {
+            return ResolvedExecutable(kind: .clix, path: clixPath)
+        }
+        return nil
+    }
+
+    static func executable() -> String? { resolveExecutable()?.path }
+
+    /// 当前机器是否装有 AgentDesk 的 `desk-cli`。
+    static var hasDeskCLI: Bool { resolveExecutable()?.kind == .deskCLI }
+
+    /// 构造 `usage` 子命令参数：`desk-cli` 手动刷新传 `--max-age 60`（防 429），旧 `clix` 保持 `--max-age 15`。
+    static func usageArguments(tool: Tool, force: Bool, kind: ProviderKind) -> [String] {
+        var args = ["usage", tool.rawValue, "--json"]
+        if force {
+            args.append(contentsOf: ["--max-age", kind == .deskCLI ? "60" : "15"])
+        }
+        return args
+    }
+
+    /// 运行 `desk-cli` 或 `clix` 的 `usage <tool> --json`。
     static func usage(_ tool: Tool, force: Bool, timeout: TimeInterval) async -> Data? {
-        guard let executable = executable() else { return nil }
-        let arguments = ["usage", tool.rawValue, "--json"] + (force ? ["--max-age", "15"] : [])
-        return await GeminiAPI.runCLICommand(executable: executable, arguments: arguments, timeout: timeout)
+        guard let resolved = resolveExecutable() else { return nil }
+        let arguments = usageArguments(tool: tool, force: force, kind: resolved.kind)
+        return await GeminiAPI.runCLICommand(executable: resolved.path, arguments: arguments, timeout: timeout)
+    }
+
+    /// 取出汇总输出的根元信息（`usage_schema` / `desk_cli`）。必须带 `clix_version` 才认。
+    static func parseMetadata(from data: Data) -> ReportMetadata? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["clix_version"] != nil else { return nil }
+        let schema = (root["usage_schema"] as? NSNumber)?.intValue
+        let isDeskCLI = (root["desk_cli"] as? Bool) ?? false
+        return ReportMetadata(usageSchema: schema, isDeskCLI: isDeskCLI)
     }
 
     /// 取出汇总输出里某个工具的部分：{"clix_version":1, "claude":{…}, "codex":{…}, "agy":{…}}。
@@ -26,6 +109,40 @@ enum Clix {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               root["clix_version"] != nil else { return nil }
         return root[tool.rawValue] as? [String: Any]
+    }
+
+    static func parseThrottle(from item: [String: Any]) -> AccountThrottle {
+        AccountThrottle(
+            lastSuccessAt: parseISODate(item["last_success_at"]),
+            stale: (item["stale"] as? Bool) ?? false,
+            cooldownUntil: parseISODate(item["cooldown_until"]),
+            nextFetchAfter: parseISODate(item["next_fetch_after"])
+        )
+    }
+
+    /// 面向界面的轻提示文案：冷却期间提示暂停刷新到几点，旧数据时提示沿用上次时间。
+    static func statusHint(stale: Bool, cooldownUntil: Date?, lastSuccessAt: Date?, observedAt: Date?, now: Date) -> String? {
+        if let until = cooldownUntil, until > now {
+            let untilText = Fmt.time(until)
+            return L("额度暂停刷新到 \(untilText)",
+                     "Quota refresh paused until \(untilText)",
+                     ja: "使用枠の更新は \(untilText) まで一時停止中",
+                     ko: "\(untilText)까지 한도 새로고침 일시 중지")
+        }
+        if stale {
+            if let t = lastSuccessAt ?? observedAt {
+                let timeText = Fmt.sessionTime(t, now: now)
+                return L("沿用 \(timeText) 的旧数据",
+                         "Showing cached data from \(timeText)",
+                         ja: "\(timeText) 時点のキャッシュを表示中",
+                         ko: "\(timeText) 기준 캐시 표시 중")
+            }
+            return L("当前显示旧数据",
+                     "Showing cached data",
+                     ja: "キャッシュデータを表示中",
+                     ko: "캐시된 데이터 표시 중")
+        }
+        return nil
     }
 
     // MARK: Claude 档案
@@ -39,26 +156,55 @@ enum Clix {
         var observedAt: Date?
         var limits: [LimitItem]
         var error: String?
+        var snapshot: UsageSnapshot? = nil
+        var rawUsageData: Data? = nil
+        var lastSuccessAt: Date? = nil
+        var stale: Bool = false
+        var cooldownUntil: Date? = nil
+        var nextFetchAfter: Date? = nil
 
         var isDefault: Bool { profile == Self.defaultProfile }
+
+        var throttle: AccountThrottle {
+            AccountThrottle(lastSuccessAt: lastSuccessAt, stale: stale,
+                            cooldownUntil: cooldownUntil, nextFetchAfter: nextFetchAfter)
+        }
+
+        func statusHint(now: Date) -> String? {
+            throttle.statusHint(observedAt: observedAt, now: now)
+        }
 
         static func == (a: ClaudeAccount, b: ClaudeAccount) -> Bool {
             a.profile == b.profile && a.email == b.email && a.plan == b.plan && a.observedAt == b.observedAt
                 && a.error == b.error && a.limits.map(\.percent) == b.limits.map(\.percent)
+                && a.lastSuccessAt == b.lastSuccessAt && a.stale == b.stale
+                && a.cooldownUntil == b.cooldownUntil && a.nextFetchAfter == b.nextFetchAfter
         }
     }
 
-    /// 解析 `clix usage claude --json`：每个档案的 usage 是 /api/oauth/usage 的原样返回，按 Quotlet 自己的规则解析。
+    /// 解析 `desk-cli / clix usage claude --json`：每个档案的 usage 是 /api/oauth/usage 的原样返回，按 Quotlet 自己的规则解析。
     static func parseClaude(from data: Data) -> [ClaudeAccount]? {
         guard let section = section(.claude, in: data),
               let items = section["accounts"] as? [[String: Any]] else { return nil }
         return items.compactMap { item in
             guard let profile = item["profile"] as? String else { return nil }
             let plan = item["plan"] as? String
-            let limits = (item["usage"] as? [String: Any]).map { UsageAPI.parse($0, plan: plan).limits } ?? []
-            return ClaudeAccount(profile: profile, email: item["email"] as? String, plan: plan,
-                                 observedAt: (item["observed_at"] as? String).flatMap(iso.date(from:)),
-                                 limits: limits, error: item["error"] as? String)
+            let usageDict = item["usage"] as? [String: Any]
+            let snapshot = usageDict.map { UsageAPI.parse($0, plan: plan) }
+            let rawUsageData = usageDict.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            let throttle = parseThrottle(from: item)
+            return ClaudeAccount(profile: profile,
+                                 email: item["email"] as? String,
+                                 plan: plan,
+                                 observedAt: parseISODate(item["observed_at"]),
+                                 limits: snapshot?.limits ?? [],
+                                 error: item["error"] as? String,
+                                 snapshot: snapshot,
+                                 rawUsageData: rawUsageData,
+                                 lastSuccessAt: throttle.lastSuccessAt,
+                                 stale: throttle.stale,
+                                 cooldownUntil: throttle.cooldownUntil,
+                                 nextFetchAfter: throttle.nextFetchAfter)
         }
     }
 
@@ -79,8 +225,21 @@ enum Clix {
         var observedAt: Date?
         var codexLimits: CodexLimits?
         var error: String?
+        var lastSuccessAt: Date? = nil
+        var stale: Bool = false
+        var cooldownUntil: Date? = nil
+        var nextFetchAfter: Date? = nil
 
         var isDefault: Bool { profile == Self.defaultProfile }
+
+        var throttle: AccountThrottle {
+            AccountThrottle(lastSuccessAt: lastSuccessAt, stale: stale,
+                            cooldownUntil: cooldownUntil, nextFetchAfter: nextFetchAfter)
+        }
+
+        func statusHint(now: Date) -> String? {
+            throttle.statusHint(observedAt: observedAt, now: now)
+        }
 
         func limits(now: Date) -> [LimitItem] {
             codexLimits?.limitItems(now: now) ?? []
@@ -104,19 +263,29 @@ enum Clix {
         return (lim.primary != nil || lim.secondary != nil) ? lim : nil
     }
 
-    /// 解析 `clix usage codex --json`。
+    /// 解析 `desk-cli / clix usage codex --json`。
     static func parseCodex(from data: Data) -> [CodexAccount]? {
         guard let section = section(.codex, in: data),
               let items = section["accounts"] as? [[String: Any]] else { return nil }
         return items.compactMap { item in
             guard let profile = item["profile"] as? String else { return nil }
             let plan = item["plan"] as? String
-            let observedAt = (item["observed_at"] as? String).flatMap(iso.date(from:))
+            let observedAt = parseISODate(item["observed_at"])
+            let throttle = parseThrottle(from: item)
+            let effectiveObserved = throttle.lastSuccessAt ?? observedAt
             let limits = (item["usage"] as? [String: Any]).flatMap {
-                parseCodexLimits(from: $0, plan: plan, observedAt: observedAt ?? Date())
+                parseCodexLimits(from: $0, plan: plan, observedAt: effectiveObserved ?? Date())
             }
-            return CodexAccount(profile: profile, email: item["email"] as? String, plan: plan,
-                                observedAt: observedAt, codexLimits: limits, error: item["error"] as? String)
+            return CodexAccount(profile: profile,
+                                email: item["email"] as? String,
+                                plan: plan,
+                                observedAt: observedAt,
+                                codexLimits: limits,
+                                error: item["error"] as? String,
+                                lastSuccessAt: throttle.lastSuccessAt,
+                                stale: throttle.stale,
+                                cooldownUntil: throttle.cooldownUntil,
+                                nextFetchAfter: throttle.nextFetchAfter)
         }
     }
 
