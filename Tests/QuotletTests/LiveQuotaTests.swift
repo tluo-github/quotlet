@@ -222,4 +222,166 @@ final class LiveQuotaTests: XCTestCase {
         XCTAssertEqual(secondSnap.accounts, [accountB])
         XCTAssertEqual(secondSnap.generatedAt, "2026-12-11T12:00:10+08:00")
     }
+
+    func testAgyIdentityPrefersDeskCLIDataAndFallsBackToLocalService() throws {
+        let tClix = try date("2026-12-11T12:05:00+08:00")
+        let tNewerCache = try date("2026-12-11T12:08:00+08:00")
+        let now = try date("2026-12-11T12:10:00+08:00")
+        let reset5h = try date("2026-12-11T16:45:00+08:00")
+        let reset7d = try date("2026-12-15T10:46:00+08:00")
+
+        // 1. 构造 desk-cli usage agy --json：
+        //    - zhuli 有大写邮箱与完整 usage（时间较旧：12:05）
+        //    - luotao 有大写邮箱与 profile，但本次 usage 为空（仍应保留 email/profile 映射）
+        let zhuliUsage: [String: Any] = [
+            "status": "SUCCESS",
+            "command": [
+                "name": "usage",
+                "data": [
+                    "groups": [[
+                        "name": "Gemini Models",
+                        "buckets": [
+                            ["id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "remaining_fraction": 0.80, "reset_time": "2026-12-11T08:45:00Z"],
+                            ["id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "remaining_fraction": 0.50, "reset_time": "2026-12-15T02:46:00Z"],
+                        ]
+                    ]]
+                ]
+            ]
+        ]
+        let report: [String: Any] = [
+            "clix_version": 1,
+            "desk_cli": true,
+            "usage_schema": 2,
+            "agy": [
+                "keychain_profile": "zhuli",
+                "accounts": [
+                    [
+                        "profile": "zhuli",
+                        "email": "JuliaZhu1517@Gmail.com",
+                        "observed_at": "2026-12-11T04:05:00Z",
+                        "last_success_at": "2026-12-11T04:05:00Z",
+                        "usage": zhuliUsage,
+                        "error": NSNull(),
+                    ],
+                    [
+                        "profile": "luotao",
+                        "email": "TluoLoveBruce@Gmail.com",
+                        "observed_at": NSNull(),
+                        "usage": NSNull(),
+                        "error": "暂时不可用",
+                    ],
+                ]
+            ]
+        ]
+        let clixRead = try XCTUnwrap(GeminiAPI.parseClixAgyReport(from: JSONSerialization.data(withJSONObject: report)))
+        let zhuliCanonical = try XCTUnwrap(GeminiAccount(email: "juliazhu1517@gmail.com"))
+        let luotaoCanonical = try XCTUnwrap(GeminiAccount(email: "tluolovebruce@gmail.com"))
+        XCTAssertEqual(clixRead.emailByKey[zhuliCanonical.key], "juliazhu1517@gmail.com")
+        XCTAssertEqual(clixRead.profileByKey[zhuliCanonical.key], "zhuli")
+        XCTAssertEqual(clixRead.emailByKey[luotaoCanonical.key], "tluolovebruce@gmail.com")
+        XCTAssertEqual(clixRead.profileByKey[luotaoCanonical.key], "luotao")
+
+        // 2. 模拟老版本磁盘缓存：zhuli 与 luotao 都没有 accountEmail，且 zhuli 的缓存时间(12:08)比 desk-cli(12:05)更新
+        let cachedZhuli = GeminiLimits(
+            plan: "Pro",
+            buckets: [
+                .init(id: "gemini-5h", groupName: "Gemini Models", displayName: "5h",
+                      window: "5h", remainingFraction: 0.85, resetTime: reset5h),
+            ],
+            observedAt: tNewerCache,
+            account: GeminiAccount(key: zhuliCanonical.key, name: zhuliCanonical.name, email: nil)
+        )
+        let cachedLuotao = GeminiLimits(
+            plan: "Pro",
+            buckets: [
+                .init(id: "gemini-weekly", groupName: "Gemini Models", displayName: "Weekly",
+                      window: "weekly", remainingFraction: 0.02, resetTime: reset7d),
+            ],
+            observedAt: tClix,
+            account: GeminiAccount(key: luotaoCanonical.key, name: luotaoCanonical.name, email: nil)
+        )
+        // 账号 3：不在 desk-cli 里，仅来自 Gemini 本机服务（GetUserStatus 返回含大写邮箱）
+        let localOnlyAccount = try XCTUnwrap(GeminiAccount(userStatus: ["userStatus": ["email": "LocalOnly.User@Gmail.com"]]))
+        let localOnlyLimits = GeminiLimits(
+            plan: "Ultra",
+            buckets: [
+                .init(id: "gemini-5h", groupName: "Gemini Models", displayName: "5h",
+                      window: "5h", remainingFraction: 0.90, resetTime: reset5h),
+            ],
+            observedAt: tNewerCache,
+            account: localOnlyAccount
+        )
+
+        // 3. 合并较旧的 desk-cli 读数进入较新缓存：保留 12:08 的额度(15% 已用)，同时补全 email
+        var mergedAccounts = [cachedZhuli, cachedLuotao, localOnlyLimits]
+        for clixLimits in clixRead.accounts {
+            mergedAccounts = GeminiCache.replacing(clixLimits, in: mergedAccounts)
+        }
+        let enriched = GeminiAPI.enrichAccountEmails(
+            mergedAccounts,
+            clixEmailByKey: clixRead.emailByKey,
+            localAccounts: [localOnlyAccount]
+        )
+        XCTAssertTrue(enriched.changed)
+
+        let quotaRead = GeminiQuotaRead(
+            accounts: enriched.accounts,
+            activeKey: zhuliCanonical.key,
+            profileByKey: clixRead.profileByKey,
+            emailByKey: clixRead.emailByKey
+        )
+
+        // 4. 构造 live-quota.json 并解码验证
+        let built = LiveQuotaBuilder.buildAccounts(
+            claudeDisplayed: nil,
+            claudeOfficial: nil,
+            claudeOfficialAt: nil,
+            claudeClixAccounts: [],
+            codexMainLimits: nil,
+            codexClixAccounts: [],
+            geminiQuota: quotaRead,
+            now: now,
+            timeZone: tz
+        )
+        let encoded = try LiveQuotaBuilder.encode(
+            LiveQuotaBuilder.makeSnapshot(accounts: built, generatedAt: now, version: "0.13.0", timeZone: tz)
+        )
+        let decoded = try JSONDecoder().decode(LiveQuotaSnapshot.self, from: encoded)
+        let agyAccounts = decoded.accounts.filter { $0.tool == "agy" }
+        XCTAssertEqual(agyAccounts.count, 3)
+
+        // zhuli：优先用 desk-cli 的小写 email 和 profile，且保留更新的 12:08 额度（15% 已用）
+        let zhuli = try XCTUnwrap(agyAccounts.first { $0.email == "juliazhu1517@gmail.com" })
+        XCTAssertEqual(zhuli.profile, "zhuli")
+        XCTAssertEqual(zhuli.plan, "Pro")
+        XCTAssertEqual(zhuli.windows.first?.usedPercent ?? -1, 15.0, accuracy: 0.01)
+
+        // luotao：desk-cli 无 usage 但有 email/profile，仍正确补全
+        let luotao = try XCTUnwrap(agyAccounts.first { $0.email == "tluolovebruce@gmail.com" })
+        XCTAssertEqual(luotao.profile, "luotao")
+        XCTAssertEqual(luotao.windows.first?.usedPercent ?? -1, 98.0, accuracy: 0.01)
+
+        // localOnly：desk-cli 里对不上，回退使用 Gemini 本机服务的小写 email，profile 为 nil
+        let localOnly = try XCTUnwrap(agyAccounts.first { $0.email == "localonly.user@gmail.com" })
+        XCTAssertNil(localOnly.profile)
+        XCTAssertEqual(localOnly.plan, "Ultra")
+        XCTAssertEqual(localOnly.windows.first?.usedPercent ?? -1, 10.0, accuracy: 0.01)
+
+        // 5. 验证 GeminiCache 持久化与恢复 profileByKey / emailByKey，重启首帧不丢身份信息
+        let cacheDict = GeminiCache.encodeBundle(
+            enriched.accounts,
+            cliLimits: nil,
+            profileByKey: quotaRead.profileByKey,
+            emailByKey: quotaRead.emailByKey
+        )
+        let restored = GeminiCache.decodeBundle(cacheDict)
+        XCTAssertEqual(restored.profileByKey[zhuliCanonical.key], "zhuli")
+        XCTAssertEqual(restored.profileByKey[luotaoCanonical.key], "luotao")
+        XCTAssertEqual(restored.emailByKey[zhuliCanonical.key], "juliazhu1517@gmail.com")
+        XCTAssertEqual(restored.emailByKey[luotaoCanonical.key], "tluolovebruce@gmail.com")
+        XCTAssertEqual(restored.accounts.first { $0.account?.key == zhuliCanonical.key }?.account?.email,
+                       "juliazhu1517@gmail.com")
+    }
 }
