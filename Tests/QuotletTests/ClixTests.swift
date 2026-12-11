@@ -118,4 +118,180 @@ final class ClixTests: XCTestCase {
         XCTAssertTrue(Clix.distinctExtraCodexAccounts([account("default", "main@example.com"),
                                                        account("alias", "main@example.com")]).isEmpty)
     }
+
+    func testResolvesDeskCLIBeforeClixAndUsesMaxAge60ForDeskCLI() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quotlet-clix-resolve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let binDir = tmp.appendingPathComponent("bin", isDirectory: true)
+        let deskBinDir = tmp.appendingPathComponent(".agent-desk/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: deskBinDir, withIntermediateDirectories: true)
+
+        func makeExecutable(_ url: URL) throws {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        // 1. 两个都没有 -> nil
+        XCTAssertNil(Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path]))
+
+        // 2. 只有 clix -> .clix，手动刷新保持 --max-age 15
+        let clixURL = binDir.appendingPathComponent("clix")
+        try makeExecutable(clixURL)
+        let resolvedClix = Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path])
+        XCTAssertEqual(resolvedClix, Clix.ResolvedExecutable(kind: .clix, path: clixURL.path))
+        XCTAssertEqual(Clix.usageArguments(tool: .claude, force: true, kind: .clix),
+                       ["usage", "claude", "--json", "--max-age", "15"])
+        XCTAssertEqual(Clix.usageArguments(tool: .claude, force: false, kind: .clix),
+                       ["usage", "claude", "--json"])
+
+        // 3. 同时有 desk-cli 和 clix -> 优先 desk-cli，手动刷新传 --max-age 60
+        let deskURL = deskBinDir.appendingPathComponent("desk-cli")
+        try makeExecutable(deskURL)
+        let resolvedDesk = Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path])
+        XCTAssertEqual(resolvedDesk, Clix.ResolvedExecutable(kind: .deskCLI, path: deskURL.path))
+        XCTAssertEqual(Clix.usageArguments(tool: .claude, force: true, kind: .deskCLI),
+                       ["usage", "claude", "--json", "--max-age", "60"])
+        XCTAssertEqual(Clix.usageArguments(tool: .codex, force: true, kind: .deskCLI),
+                       ["usage", "codex", "--json", "--max-age", "60"])
+        XCTAssertEqual(Clix.usageArguments(tool: .agy, force: false, kind: .deskCLI),
+                       ["usage", "agy", "--json"])
+    }
+
+    func testParsesContractASchema2FieldsForClaudeCodexAndAgy() throws {
+        let claudeUsage: [String: Any] = [
+            "limits": [
+                ["kind": "session", "percent": 38.0, "resets_at": "2026-12-11T15:00:00Z"],
+                ["kind": "weekly_all", "percent": 62.0, "resets_at": "2026-12-15T09:00:00Z"]
+            ]
+        ]
+        let codexUsage: [String: Any] = [
+            "plan_type": "plus",
+            "rate_limit": [
+                "primary_window": [
+                    "used_percent": 25,
+                    "limit_window_seconds": 18_000,
+                    "reset_at": 1_797_001_200
+                ]
+            ]
+        ]
+        let agyUsage: [String: Any] = [
+            "status": "SUCCESS",
+            "command": ["name": "usage", "data": ["groups": [[
+                "name": "Gemini Models",
+                "buckets": [
+                    ["id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                     "remaining_fraction": 0.75, "reset_time": "2026-12-11T16:00:00Z"]
+                ]
+            ]]]]
+        ]
+        let root: [String: Any] = [
+            "clix_version": 1,
+            "usage_schema": 2,
+            "desk_cli": true,
+            "generated_at": "2026-12-11T12:00:00+08:00",
+            "claude": [
+                "generated_at": "2026-12-11T12:00:00+08:00",
+                "accounts": [
+                    [
+                        "profile": "default",
+                        "email": "main@example.com",
+                        "plan": "max",
+                        "observed_at": "2026-12-11T11:55:00+08:00",
+                        "last_success_at": "2026-12-11T11:55:00+08:00",
+                        "stale": true,
+                        "cooldown_until": "2026-12-11T12:10:00+08:00",
+                        "next_fetch_after": "2026-12-11T12:10:00+08:00",
+                        "usage": claudeUsage,
+                        "error": "HTTP 429"
+                    ]
+                ]
+            ],
+            "codex": [
+                "generated_at": "2026-12-11T12:00:00+08:00",
+                "accounts": [
+                    [
+                        "profile": "default",
+                        "email": "codex@example.com",
+                        "plan": "plus",
+                        "observed_at": "2026-12-11T11:58:00+08:00",
+                        "last_success_at": "2026-12-11T11:58:00+08:00",
+                        "stale": false,
+                        "cooldown_until": NSNull(),
+                        "next_fetch_after": "2026-12-11T11:59:00+08:00",
+                        "usage": codexUsage,
+                        "error": NSNull()
+                    ]
+                ]
+            ],
+            "agy": [
+                "generated_at": "2026-12-11T12:00:00+08:00",
+                "keychain_profile": "default",
+                "accounts": [
+                    [
+                        "profile": "default",
+                        "email": "gem@example.com",
+                        "observed_at": "2026-12-11T11:50:00+08:00",
+                        "last_success_at": "2026-12-11T11:50:00+08:00",
+                        "stale": true,
+                        "cooldown_until": "2026-12-11T12:05:00+08:00",
+                        "next_fetch_after": "2026-12-11T12:05:00+08:00",
+                        "usage": agyUsage,
+                        "error": "HTTP 429"
+                    ]
+                ]
+            ]
+        ]
+
+        let data = try JSONSerialization.data(withJSONObject: root)
+
+        let meta = try XCTUnwrap(Clix.parseMetadata(from: data))
+        XCTAssertEqual(meta.usageSchema, 2)
+        XCTAssertTrue(meta.isDeskCLI)
+
+        let claude = try XCTUnwrap(Clix.parseClaude(from: data))
+        XCTAssertEqual(claude.count, 1)
+        XCTAssertEqual(claude[0].lastSuccessAt, Clix.parseISODate("2026-12-11T11:55:00+08:00"))
+        XCTAssertTrue(claude[0].stale)
+        XCTAssertEqual(claude[0].cooldownUntil, Clix.parseISODate("2026-12-11T12:10:00+08:00"))
+        XCTAssertEqual(claude[0].nextFetchAfter, Clix.parseISODate("2026-12-11T12:10:00+08:00"))
+        XCTAssertNotNil(claude[0].snapshot)
+        XCTAssertNotNil(claude[0].rawUsageData)
+
+        let codex = try XCTUnwrap(Clix.parseCodex(from: data))
+        XCTAssertEqual(codex.count, 1)
+        XCTAssertFalse(codex[0].stale)
+        XCTAssertNil(codex[0].cooldownUntil)
+        XCTAssertEqual(codex[0].lastSuccessAt, Clix.parseISODate("2026-12-11T11:58:00+08:00"))
+        XCTAssertEqual(codex[0].nextFetchAfter, Clix.parseISODate("2026-12-11T11:59:00+08:00"))
+
+        let agy = try XCTUnwrap(GeminiAPI.parseClixAgyReport(from: data))
+        XCTAssertEqual(agy.accounts.count, 1)
+        let agyAcc = try XCTUnwrap(agy.accounts[0].account)
+        XCTAssertEqual(agyAcc.email, "gem@example.com")
+        XCTAssertEqual(agy.profileByKey[agyAcc.key], "default")
+        let agyThrottle = try XCTUnwrap(agy.throttleByKey[agyAcc.key])
+        XCTAssertTrue(agyThrottle.stale)
+        XCTAssertEqual(agyThrottle.cooldownUntil, Clix.parseISODate("2026-12-11T12:05:00+08:00"))
+
+        // 冷却期内的轻提示文案
+        let now = try XCTUnwrap(Clix.parseISODate("2026-12-11T12:00:00+08:00"))
+        let prevLang = UserDefaults.standard.object(forKey: "language")
+        UserDefaults.standard.set("zh", forKey: "language")
+        defer {
+            if let prevLang { UserDefaults.standard.set(prevLang, forKey: "language") }
+            else { UserDefaults.standard.removeObject(forKey: "language") }
+        }
+        let cooldownHint = try XCTUnwrap(claude[0].statusHint(now: now))
+        XCTAssertTrue(cooldownHint.contains("额度暂停刷新到"))
+        XCTAssertNil(codex[0].statusHint(now: now))
+
+        // 冷却过后但仍标 stale 时退回旧数据提示
+        let afterCooldown = try XCTUnwrap(Clix.parseISODate("2026-12-11T12:15:00+08:00"))
+        let staleHint = try XCTUnwrap(claude[0].statusHint(now: afterCooldown))
+        XCTAssertTrue(staleHint.contains("旧数据"))
+    }
 }

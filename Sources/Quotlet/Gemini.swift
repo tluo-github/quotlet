@@ -15,10 +15,12 @@ import SQLite3
 struct GeminiAccount: Equatable {
     let key: String
     let name: String
+    let email: String?
 
-    init(key: String, name: String) {
+    init(key: String, name: String, email: String? = nil) {
         self.key = key
         self.name = name
+        self.email = email
     }
 
     init?(email address: String) {
@@ -27,7 +29,12 @@ struct GeminiAccount: Equatable {
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
               !email.contains(where: \.isWhitespace) else { return nil }
         let key = SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.init(key: key, name: String(parts[0]))
+        self.init(key: key, name: String(parts[0]), email: email)
+    }
+
+    /// 等价判断保持按 key 与 name，避免旧缓存（无 email）与实时读取（含 email）被判为不同账号。
+    static func == (lhs: GeminiAccount, rhs: GeminiAccount) -> Bool {
+        lhs.key == rhs.key && lhs.name == rhs.name
     }
 
     /// 界面上缩略显示账号名，保护截图和共享屏幕时的账号信息：
@@ -58,6 +65,10 @@ struct GeminiQuotaRead {
     var runningKeys: Set<String> = []
     /// 当无法识别 CLI 登录账号时，通过 `agy usage --json` 获取的匿名实时 CLI 额度回退。
     var cliLimits: GeminiLimits? = nil
+    /// 由 `desk-cli / clix` 提供的账号档案名（按 account.key 索引），供 live-quota.json 参考。
+    var profileByKey: [String: String] = [:]
+    /// 由 `desk-cli` 提供的账号冷却 / 旧数据状态（按 account.key 索引），供界面轻提示使用。
+    var throttleByKey: [String: Clix.AccountThrottle] = [:]
 
     var primary: GeminiLimits? {
         if let activeKey {
@@ -297,6 +308,7 @@ enum GeminiCache {
         if let account = limits.account {
             dict["accountKey"] = account.key
             dict["accountName"] = account.name
+            if let email = account.email { dict["accountEmail"] = email }
         }
         return dict
     }
@@ -338,7 +350,7 @@ enum GeminiCache {
         let ts = (dict["observedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? Date()
         let account: GeminiAccount?
         if let key = dict["accountKey"] as? String, let name = dict["accountName"] as? String {
-            account = GeminiAccount(key: key, name: name)
+            account = GeminiAccount(key: key, name: name, email: dict["accountEmail"] as? String)
         } else {
             account = nil
         }
@@ -721,13 +733,16 @@ enum GeminiAPI {
 
     // MARK: clix（可选的多账号中间层）
 
-    /// `clix usage agy --json` 的解析结果：每个 agy 档案的额度，以及钥匙串当前（直接运行 agy 时）的账号。
+    /// `desk-cli / clix usage agy --json` 的解析结果：每个 agy 档案的额度、档案名、冷却状态，以及钥匙串当前账号。
     struct ClixAgyRead {
         var accounts: [GeminiLimits] = []
         var keychainAccount: GeminiAccount?
+        var profileByKey: [String: String] = [:]
+        var throttleByKey: [String: Clix.AccountThrottle] = [:]
     }
 
-    /// 解析 clix 汇总输出里的 agy 部分：{"clix_version":1, "agy":{"keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error}]}}，
+    /// 解析 clix / desk-cli 汇总输出里的 agy 部分：
+    /// `{"clix_version":1, "agy":{"keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error,last_success_at,stale,cooldown_until,next_fetch_after}]}}`，
     /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过。
     static func parseClixAgyReport(from data: Data) -> ClixAgyRead? {
         guard let section = Clix.section(.agy, in: data),
@@ -736,11 +751,18 @@ enum GeminiAPI {
         var read = ClixAgyRead()
         for item in items {
             guard let email = item["email"] as? String, let account = GeminiAccount(email: email) else { continue }
-            if let keychainProfile, item["profile"] as? String == keychainProfile {
-                read.keychainAccount = account
+            if let profile = item["profile"] as? String, !profile.isEmpty {
+                read.profileByKey[account.key] = profile
+                if let keychainProfile, profile == keychainProfile {
+                    read.keychainAccount = account
+                }
+            }
+            let throttle = Clix.parseThrottle(from: item)
+            if throttle.stale || throttle.cooldownUntil != nil || throttle.lastSuccessAt != nil || throttle.nextFetchAfter != nil {
+                read.throttleByKey[account.key] = throttle
             }
             guard let usage = item["usage"] as? [String: Any],
-                  let observedAt = (item["observed_at"] as? String).flatMap(Clix.iso.date(from:)) else { continue }
+                  let observedAt = throttle.lastSuccessAt ?? Clix.parseISODate(item["observed_at"]) else { continue }
             let buckets = parseCLIQuotaBuckets(from: usage)
             guard !buckets.isEmpty else { continue }
             read.accounts.append(GeminiLimits(plan: nil, buckets: buckets, observedAt: observedAt, account: account))
@@ -971,11 +993,20 @@ enum GeminiAPI {
             let activeKey = resolveActiveKey(hubAccount: hubAccount, cliAccount: effectiveCLIAccount,
                                              ideActivityAt: effectiveIDEActivity, cliActivityAt: effectiveCLIActivity)
 
+            var profileByKey = lastRead?.profileByKey ?? [:]
+            var throttleByKey = lastRead?.throttleByKey ?? [:]
+            if let clixAgy {
+                for (k, v) in clixAgy.profileByKey { profileByKey[k] = v }
+                // 本次 clix/desk-cli 返回了最新冷却状态时覆盖旧记录
+                throttleByKey = clixAgy.throttleByKey
+            }
+
             if dirty {
                 GeminiCache.save(accounts, cliLimits: cliLimits)
             }
             let read = GeminiQuotaRead(accounts: accounts, activeKey: activeKey,
-                                       liveKeys: liveKeys, runningKeys: runningKeys, cliLimits: cliLimits)
+                                       liveKeys: liveKeys, runningKeys: runningKeys, cliLimits: cliLimits,
+                                       profileByKey: profileByKey, throttleByKey: throttleByKey)
             lastRead = read
             lastFetchAt = max(lastFetchAt, startedAt)
             return read

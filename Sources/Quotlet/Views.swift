@@ -453,7 +453,8 @@ struct UsageTab: View {
                     .help(L("只读本机日志，不读取 Claude 登录凭证。可在设置中开启免钥匙串 Claude 额度读取。", "Reads local logs without accessing your Claude login. Enable Keychain-free Claude quota in Settings.", ja: "Claude のログイン情報を読まずにローカルログを集計します。キーチェーン不要の Claude 使用枠は設定で有効にできます。", ko: "Claude 로그인 정보에 접근하지 않고 로컬 로그만 읽습니다. 키체인 없는 Claude 한도 조회는 설정에서 켤 수 있습니다."))
                 } else if let u = claudeUsage {
                     ProviderGroup(name: "Claude", plan: u.plan.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() },
-                                  source: .claude, limits: u.limits, now: now, accounts: claudeAccounts)
+                                  source: .claude, limits: u.limits, now: now, accounts: claudeAccounts,
+                                  statusHint: store.claudeStatusHint(now: now))
                 } else if store.isLoading {
                     LoadingState(text: L("正在获取用量…", "Loading usage…", ja: "使用量を取得中…", ko: "사용량을 불러오는 중…"))
                 } else if store.claudeStatusLineEnabled {
@@ -467,7 +468,8 @@ struct UsageTab: View {
                 if !codex.isEmpty || !codexAccounts.isEmpty {
                     if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     ProviderGroup(name: "Codex", plan: store.codexPlan, source: .codex, limits: codex, now: now,
-                                  sharedFrom: store.sharedCodex, accounts: codexAccounts)
+                                  sharedFrom: store.sharedCodex, accounts: codexAccounts,
+                                  statusHint: store.codexStatusHint(now: now))
                 } else if store.menuBarSource == .codex {
                     if !claude.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     Text(L("还没有 Codex 额度记录。使用一次 Codex 后会自动更新。",
@@ -480,7 +482,8 @@ struct UsageTab: View {
                 if !gemini.isEmpty || !geminiAccounts.isEmpty {
                     if !claude.isEmpty || !codex.isEmpty || !codexAccounts.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     ProviderGroup(name: "Gemini", plan: store.geminiPlan, source: .gemini, limits: gemini, now: now,
-                                  sharedFrom: store.sharedGemini, accounts: geminiAccounts)
+                                  sharedFrom: store.sharedGemini, accounts: geminiAccounts,
+                                  statusHint: store.geminiStatusHint(now: now))
                 } else if store.menuBarSource == .gemini {
                     if !claude.isEmpty || !codex.isEmpty || !codexAccounts.isEmpty || !store.hasClaudeQuotaSource { Hairline() }
                     Text(L("还没有 Gemini 额度记录。打开 Antigravity 后会自动更新。",
@@ -511,6 +514,8 @@ struct ProviderGroup: View {
     /// 非 nil 表示额度来自另一台 Mac 上报的云端快照
     var sharedFrom: SharedQuota? = nil
     var accounts: [AccountQuota] = []
+    /// 冷却或沿用旧数据时的轻提示（单账号视图展示；多账号视图按各自账号展示）
+    var statusHint: String? = nil
 
     private var singleAccount: AccountQuota? {
         accounts.count == 1 ? accounts[0] : nil
@@ -587,12 +592,18 @@ struct ProviderGroup: View {
             if accounts.isEmpty {
                 QuotaRows(limits: limits, now: now, groupGeminiLimits: source == .gemini,
                           inlineHeroSession: session != nil)
+                if let hint = statusHint {
+                    statusHintView(hint)
+                }
             } else if let account = singleAccount {
                 let live = account.isCurrent || account.isLive
                 let staleNote = live ? nil : Fmt.sessionTime(account.observedAt, now: now)
                 QuotaRows(limits: account.limits, now: now, groupGeminiLimits: source == .gemini,
                           estimatedReset: !live, inlineHeroSession: session != nil,
                           staleNote: staleNote)
+                if let hint = account.statusHint ?? statusHint {
+                    statusHintView(hint)
+                }
             } else {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                     if index > 0 { Hairline() }
@@ -637,11 +648,27 @@ struct ProviderGroup: View {
                             QuotaRows(limits: account.limits, now: now, groupGeminiLimits: source == .gemini,
                                       estimatedReset: !live, inlineHeroSession: accSession != nil,
                                       staleNote: staleNote)
+                            if let hint = account.statusHint {
+                                statusHintView(hint)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func statusHintView(_ text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "clock")
+                .font(.system(size: 9.5))
+            Text(text)
+                .font(.system(size: 10.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(Theme.text2)
+        .help(text)
     }
 
     @ViewBuilder private var brandIcon: some View {
