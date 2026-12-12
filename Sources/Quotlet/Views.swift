@@ -956,7 +956,7 @@ struct LimitRow: View {
 
         VStack(alignment: .leading, spacing: 5.5) {
             if compactHero {
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 5)
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 5, segmented: true)
                     .help(barHelp)
             } else {
                 HStack(spacing: 6) {
@@ -967,7 +967,7 @@ struct LimitRow: View {
                         .foregroundStyle(item.percent == 0 ? Theme.text2 : level.valueColor)
                 }
                 .help(rowHelp)
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 4.5)
+                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 4.5, segmented: true)
                     .help(barHelp)
             }
 
@@ -1647,6 +1647,15 @@ struct UsageBar: View {
     let marker: Double?
     let color: Color
     var height: CGFloat = 4
+    var segmented = false
+
+    private static let segmentCount = 20
+
+    static func filledSegmentCount(for fraction: Double) -> Int {
+        guard fraction > 0 else { return 0 }
+        let count = (min(fraction, 1) * Double(segmentCount)).rounded()
+        return max(1, Int(count))
+    }
 
     private var visibleMarker: Double? {
         guard let m = marker, m > 0.01, m < 0.99 else { return nil }
@@ -1656,10 +1665,14 @@ struct UsageBar: View {
     var body: some View {
         GeometryReader { g in
             let w = g.size.width
-            let f = max(0, min(1, fraction))
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.track).frame(height: height)
-                Capsule().fill(color).frame(width: f > 0 ? max(height, f * w) : 0, height: height)
+                if segmented {
+                    segmentedTrack
+                } else {
+                    let f = max(0, min(1, fraction))
+                    Capsule().fill(Theme.track).frame(height: height)
+                    Capsule().fill(color).frame(width: f > 0 ? max(height, f * w) : 0, height: height)
+                }
                 if let m = visibleMarker {
                     Rectangle()
                         .fill(Theme.marker)
@@ -1670,6 +1683,24 @@ struct UsageBar: View {
             .frame(height: g.size.height)
         }
         .frame(height: visibleMarker == nil ? height : height + 6)
+    }
+
+    private var segmentedTrack: some View {
+        Canvas { context, size in
+            let count = Self.segmentCount
+            let gap = min(2, size.width / CGFloat(count * 2))
+            let segmentWidth = (size.width - gap * CGFloat(count - 1)) / CGFloat(count)
+            let filled = Self.filledSegmentCount(for: fraction)
+
+            for index in 0..<count {
+                let x = CGFloat(index) * (segmentWidth + gap)
+                let rect = CGRect(x: x, y: 0, width: segmentWidth, height: size.height)
+                let radius = min(rect.width, rect.height) / 2
+                let outline = Path(roundedRect: rect, cornerRadius: radius)
+                context.fill(outline, with: .color(index < filled ? color : Theme.track))
+            }
+        }
+        .frame(height: height)
     }
 }
 
