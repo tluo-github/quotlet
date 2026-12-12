@@ -1,6 +1,6 @@
 [package]
 name = "quotlet-windows"
-version = "0.12.0"
+version = "0.13.0"
 description = "Quotlet for Windows — Claude, Codex, and Gemini usage limits and live tok/s in the system tray"
 authors = ["Tao Luo"]
 edition = "2021"
