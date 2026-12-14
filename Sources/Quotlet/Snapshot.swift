@@ -10,6 +10,11 @@ enum Snapshot {
         return args[i + 1]
     }
 
+    /// 开发截图：`-snapshotSettingsBottom YES` 时设置页滚到底（看「关于」入口）
+    static var settingsScrolledToBottom: Bool {
+        directory != nil && UserDefaults.standard.bool(forKey: "snapshotSettingsBottom")
+    }
+
     /// 仅供开发截图复现折线图选中时刻，不移动用户的鼠标。
     static var projectCursor: Date? {
         #if DEBUG
@@ -47,7 +52,10 @@ enum Snapshot {
         let tab = UserDefaults.standard.string(forKey: "snapshotPanelTab").flatMap(ContentView.Tab.init(rawValue:))
         // -stage YES 时多出一张 "closed"：只有仿状态栏、面板收起（演示视频的开头）
         // 页面名 + 是否打开设置；history 是用量历史窗口
-        var pages: [(String, Bool)] = [("usage", false), ("settings", true), ("history", false)]
+        // about 是设置里的「关于」页，只在不带展示背景时出图（-stage 的 README 截图不需要）
+        var pages: [(String, Bool)] = stage
+            ? [("usage", false), ("settings", true), ("history", false)]
+            : [("usage", false), ("settings", true), ("about", true), ("history", false)]
         if let tab { pages = [(tab.rawValue, false)] }
         else if stage { pages.insert(("closed", false), at: 0) }
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
@@ -57,7 +65,7 @@ enum Snapshot {
                     if let tab { ContentView(initialTab: tab) }
                     else if page == "history" { HistoryView().frame(width: snapshotWidth > 0 ? snapshotWidth : 1120, height: snapshotHeight > 0 ? snapshotHeight : 900) }
                     else if stage { Stage(open: page != "closed", startInSettings: settings) }
-                    else { ContentView(startInSettings: settings) }
+                    else { ContentView(startInSettings: settings, startInAbout: page == "about") }
                 }
                 .environmentObject(store)
                 let controller = NSHostingController(rootView: view)

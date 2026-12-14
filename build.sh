@@ -54,6 +54,8 @@ build_app() {   # build_app <dest_app_path> [arch]
     cp Resources/Info.plist "$dest/Contents/"
     cp Sources/Quotlet/ProviderAssets/*.png "$dest/Contents/Resources/"
     [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$dest/Contents/Resources/"
+    # 中文系统里的显示名「知量」（zh-Hans / zh-Hant 的 InfoPlist.strings）
+    cp -R Resources/*.lproj "$dest/Contents/Resources/"
 
     if [[ "$IDENTITY" == "-" ]]; then
         codesign --force --sign - "$dest" >/dev/null
