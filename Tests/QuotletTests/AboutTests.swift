@@ -18,7 +18,8 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(AboutInfo.displayName, "知量")
         XCTAssertEqual(AboutInfo.meaning, "知道用了多少、还剩多少，取用有度、不透支。")
         XCTAssertEqual(AboutInfo.family, "海印家族：海印 · 微信流 · 知量 · 总持（筹备中）")
-        XCTAssertTrue(AboutInfo.subtitle.hasPrefix("Quotlet · "))
+        XCTAssertFalse(AboutInfo.subtitle.contains("Quotlet"))
+        XCTAssertTrue(AboutInfo.subtitle == "开发版" || AboutInfo.subtitle.hasPrefix("版本 "))
     }
 
     func testTraditionalChinese() {
@@ -26,6 +27,8 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(AboutInfo.displayName, "知量")
         XCTAssertEqual(AboutInfo.meaning, "知道用了多少、還剩多少，取用有度、不透支。")
         XCTAssertEqual(AboutInfo.family, "海印家族：海印 · 微信流 · 知量 · 總持（籌備中）")
+        XCTAssertFalse(AboutInfo.subtitle.contains("Quotlet"))
+        XCTAssertTrue(AboutInfo.subtitle == "開發版" || AboutInfo.subtitle.hasPrefix("版本 "))
     }
 
     func testOtherLanguagesShowQuotletWithoutFamilyLine() {

@@ -104,7 +104,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Quotlet").font(.system(size: 13, weight: .semibold))
+            Text(AboutInfo.displayName).font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 4)
             MenuBarSourceButton(selection: $store.menuBarSource)
@@ -1436,7 +1436,7 @@ struct SettingsView: View {
             ChipButton(title: L("去开启通知", "Allow notifications", ja: "通知を許可", ko: "알림 허용")) {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
             }
-            .help(L("通知被关闭，请在系统设置 → 通知里允许 Quotlet", "Notifications are off. Allow Quotlet in System Settings → Notifications.", ja: "通知がオフです。システム設定 → 通知 で Quotlet を許可してください。", ko: "알림이 꺼져 있습니다. 시스템 설정 → 알림에서 Quotlet를 허용하세요."))
+            .help(L("通知被关闭，请在系统设置 → 通知里允许知量", "Notifications are off. Allow Quotlet in System Settings → Notifications.", ja: "通知がオフです。システム設定 → 通知 で Quotlet を許可してください。", ko: "알림이 꺼져 있습니다. 시스템 설정 → 알림에서 Quotlet를 허용하세요."))
         case .none:
             ChipButton(title: L("发送测试", "Send test", ja: "テスト送信", ko: "테스트 보내기")) { store.sendTestNotification() }
         }
@@ -1450,7 +1450,7 @@ struct SettingsView: View {
                 .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Quotlet").font(.system(size: 13, weight: .semibold))
+                    Text(AboutInfo.displayName).font(.system(size: 13, weight: .semibold))
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L("开发版", "dev", ja: "開発版", ko: "개발 버전"))
                         .font(Theme.caption).foregroundStyle(Theme.text2)
                 }
@@ -1463,9 +1463,9 @@ struct SettingsView: View {
                 }
             }
             Spacer()
-            // 「关于 Quotlet」入口：进关于页（中文界面显示中文名「知量」和含义）
+            // 「关于」入口：进关于页（中文界面显示「知量」和含义）
             ChipButton(title: L("关于", "About", ja: "情報", ko: "정보")) { showAbout = true }
-                .help(L("关于 Quotlet", "About Quotlet", ja: "Quotlet について", ko: "Quotlet 정보"))
+                .help(L("关于知量", "About Quotlet", ja: "Quotlet について", ko: "Quotlet 정보"))
         }
     }
 }
