@@ -9,6 +9,8 @@ struct ContentView: View {
     @ObservedObject private var cloud = Cloud.shared
     @State private var tab: Tab
     @State private var showSettings: Bool
+    /// 开发截图用：打开设置时直接进「关于」页
+    private let startInAbout: Bool
     /// 固定弹窗高度，让顶边贴住状态栏；适配 Claude + 3 个 Google 账号 + 展开生成速度免滚动，小屏按可见区自适应封顶。
     static let panelHeight: CGFloat = min(860, (NSScreen.main?.visibleFrame.height ?? 960) - 24)
     /// 额度页内容和固定部分（标题栏、标签栏、底栏）的实际高度，用来让额度页的面板高度贴合内容
@@ -21,8 +23,9 @@ struct ContentView: View {
         return min(Self.panelHeight, (chromeHeight + usageContentHeight).rounded(.up))
     }
 
-    init(startInSettings: Bool = false, initialTab: Tab = .usage) {
-        _showSettings = State(initialValue: startInSettings)
+    init(startInSettings: Bool = false, startInAbout: Bool = false, initialTab: Tab = .usage) {
+        _showSettings = State(initialValue: startInSettings || startInAbout)
+        self.startInAbout = startInAbout
         _tab = State(initialValue: initialTab)
     }
 
@@ -42,7 +45,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             if showSettings {
-                SettingsView { showSettings = false }
+                SettingsView(startInAbout: startInAbout) { showSettings = false }
                     .id(store.language)
             } else {
                 VStack(spacing: 0) {
@@ -1019,8 +1022,23 @@ struct SettingsView: View {
     @ObservedObject private var history = HistoryStore.shared
     let onBack: () -> Void
     @State private var portText = ""
+    @State private var showAbout: Bool
+    private static let identityID = "settings-identity"
+
+    init(startInAbout: Bool = false, onBack: @escaping () -> Void) {
+        self.onBack = onBack
+        _showAbout = State(initialValue: startInAbout)
+    }
 
     var body: some View {
+        if showAbout {
+            AboutView { showAbout = false }
+        } else {
+            settingsBody
+        }
+    }
+
+    private var settingsBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Button(action: onBack) {
@@ -1044,27 +1062,33 @@ struct SettingsView: View {
 
             Hairline()
 
-            ScrollView {
-                // 只在分组之间画线，组内各行靠留白区分
-                VStack(alignment: .leading, spacing: 11) {
-                    generalGroup
-                    RowDivider()
-                    apiGroup
-                    RowDivider()
-                    cloudGroup
-                    RowDivider()
-                    proxyGroup
-                    RowDivider()
-                    notificationGroup
-                    RowDivider()
-                    projectGroupingGroup
-                    RowDivider()
-                    identity
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // 只在分组之间画线，组内各行靠留白区分
+                    VStack(alignment: .leading, spacing: 11) {
+                        generalGroup
+                        RowDivider()
+                        apiGroup
+                        RowDivider()
+                        cloudGroup
+                        RowDivider()
+                        proxyGroup
+                        RowDivider()
+                        notificationGroup
+                        RowDivider()
+                        projectGroupingGroup
+                        RowDivider()
+                        identity.id(Self.identityID)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
+                .scrollIndicators(.automatic)
+                .onAppear {
+                    // 开发截图：直接滚到底，拍到「关于」入口
+                    if Snapshot.settingsScrolledToBottom { proxy.scrollTo(Self.identityID, anchor: .bottom) }
+                }
             }
-            .scrollIndicators(.automatic)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { portText = String(store.proxyPort) }
@@ -1439,6 +1463,9 @@ struct SettingsView: View {
                 }
             }
             Spacer()
+            // 「关于 Quotlet」入口：进关于页（中文界面显示中文名「知量」和含义）
+            ChipButton(title: L("关于", "About", ja: "情報", ko: "정보")) { showAbout = true }
+                .help(L("关于 Quotlet", "About Quotlet", ja: "Quotlet について", ko: "Quotlet 정보"))
         }
     }
 }
