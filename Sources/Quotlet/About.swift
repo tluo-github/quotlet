@@ -3,8 +3,8 @@ import SwiftUI
 
 // MARK: - 关于页
 
-/// 「关于」页的文字。中文界面（简体 / 繁体）名字显示「知量」并带家族一行；其他语言显示 Quotlet、不显示家族一行。
-/// App 名和对外名字仍是 Quotlet，「知量」只在这一页出现。只写含义，不写出处。
+/// 「关于」页及界面共用的名字和说明。中文界面（简体 / 繁体）显示「知量」并带家族一行；其他语言显示 Quotlet、不显示家族一行。
+/// 只写含义，不写出处。
 enum AboutInfo {
     static var displayName: String { isChinese ? "知量" : "Quotlet" }
 
@@ -12,11 +12,10 @@ enum AboutInfo {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
-    /// 名字下面那行小字：中文界面补上英文名 Quotlet，其他语言只写版本
+    /// 名字下面那行小字：各语言统一只写版本号（上方大字已经显示应用名）
     static var subtitle: String {
-        let v = version.map { L("版本 \($0)", "Version \($0)", ja: "バージョン \($0)", ko: "버전 \($0)") }
+        version.map { L("版本 \($0)", "Version \($0)", ja: "バージョン \($0)", ko: "버전 \($0)") }
             ?? L("开发版", "dev", ja: "開発版", ko: "개발 버전")
-        return isChinese ? "Quotlet · \(v)" : v
     }
 
     static var meaning: String {

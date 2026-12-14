@@ -163,7 +163,7 @@ final class Cloud: ObservableObject {
                                    body: [u.name, u.email].compactMap { $0 }.joined(separator: " · "))
         } catch {
             errorMessage = error.localizedDescription
-            Notifier.shared.notify(title: L("Quotlet 登录失败", "Quotlet sign-in failed", ja: "Quotlet のログインに失敗しました", ko: "Quotlet 로그인 실패"),
+            Notifier.shared.notify(title: L("知量登录失败", "Quotlet sign-in failed", ja: "Quotlet のログインに失敗しました", ko: "Quotlet 로그인 실패"),
                                    body: error.localizedDescription)
         }
     }
