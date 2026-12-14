@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - 关于页
 
 /// 「关于」页及界面共用的名字和说明。中文界面（简体 / 繁体）显示「知量」并带家族一行；其他语言显示 Quotlet、不显示家族一行。
-/// 只写含义，不写出处。
+/// 中文显示经文，不写出处。
 enum AboutInfo {
     static var displayName: String { isChinese ? "知量" : "Quotlet" }
 
@@ -30,9 +30,13 @@ enum AboutInfo {
         isChinese ? meaning.replacingOccurrences(of: "，", with: "，\n") : meaning
     }
 
+    static var verse: String? {
+        isChinese ? zhText("随众生心，应所知量；\n循业发现。") : nil
+    }
+
     /// 底部家族一行，只在中文界面显示
     static var family: String? {
-        isChinese ? zhText("海印家族：海印 · 微信流 · 知量 · 总持（筹备中）") : nil
+        isChinese ? zhText("海印家族：海印 · 微信流 · 知量 · 指月 · 总持（筹备中）") : nil
     }
 }
 
@@ -41,6 +45,8 @@ struct AboutView: View {
     let onBack: () -> Void
 
     var body: some View {
+        let chinese = isChinese
+        let iconSize: CGFloat = chinese ? 64 : 88
         VStack(spacing: 0) {
             HStack {
                 Button(action: onBack) {
@@ -70,30 +76,40 @@ struct AboutView: View {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 88, height: 88)
+                    .frame(width: iconSize, height: iconSize)
                     .accessibilityHidden(true)
 
                 Text(AboutInfo.displayName)
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(chinese ? .custom("Kaiti SC", size: 28) : .system(size: 24, weight: .semibold))
                     .foregroundStyle(Theme.text)
-                    .padding(.top, 12)
+                    .padding(.top, chinese ? 6 : 12)
 
                 Text(AboutInfo.subtitle)
-                    .font(Theme.caption)
+                    .font(chinese ? .system(size: 11) : Theme.caption)
                     .foregroundStyle(Theme.text2)
                     .padding(.top, 4)
                     .textSelection(.enabled)
 
-                Rectangle().fill(Theme.divider).frame(width: 28, height: 1)
-                    .padding(.top, 22)
+                Rectangle().fill(Theme.divider).frame(width: chinese ? 40 : 28, height: 1)
+                    .padding(.top, chinese ? 16 : 22)
+
+                if let verse = AboutInfo.verse {
+                    Text(verse)
+                        .font(.custom("Kaiti SC", size: 20))
+                        .foregroundStyle(Theme.text)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(6)
+                        .fixedSize()
+                        .padding(.top, 16)
+                }
 
                 Text(AboutInfo.meaningDisplay)
-                    .font(.system(size: 13))
+                    .font(.system(size: chinese ? 12 : 13))
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
-                    .lineSpacing(5)
+                    .lineSpacing(chinese ? 6 : 5)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 20)
+                    .padding(.top, chinese ? 16 : 20)
                     .padding(.horizontal, 32)
             }
             .frame(maxWidth: .infinity)
