@@ -194,6 +194,7 @@ let args = CommandLine.arguments
 if args.count == 1 {
     let selected = icon("A")
     try writeMacIcon(selected)
+    try png(selected, size: 256).write(to: URL(fileURLWithPath: "docs/icon.png"))
     try writeWindowsIcons(selected)
 } else if args.count == 3 && args[1] == "--candidates" {
     try candidates(in: URL(fileURLWithPath: args[2], isDirectory: true))

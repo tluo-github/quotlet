@@ -27,7 +27,8 @@ sed -e "s|{{VERSION}}|${VERSION}|g" \
     -e "s|data-download=\"arm64\" href=\"https://github.com/tluo-github/quotlet/releases/latest\"|data-download=\"arm64\" href=\"${DMG_ARM64}\"|g" \
     -e "s|data-download=\"x86_64\" href=\"https://github.com/tluo-github/quotlet/releases/latest\"|data-download=\"x86_64\" href=\"${DMG_INTEL}\"|g" \
     site/index.html > "$OUT/index.html"
-cp docs/icon.png "$OUT/assets/icon.png"
+sips -s format png -z 256 256 Resources/AppIcon.icns --out "$OUT/assets/icon.png" > /dev/null
+sips -s format png Resources/AppIcon.icns --out "$OUT/assets/og.png" > /dev/null
 cp Sources/Quotlet/ProviderAssets/*.png "$OUT/assets/"
 
 for lang in en zh zh-Hant ja ko; do
