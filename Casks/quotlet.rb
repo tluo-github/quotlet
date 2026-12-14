@@ -1,9 +1,9 @@
 cask "quotlet" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.13.0"
-  sha256 arm:   "91cc1e6a8c164d654659116e4fef84089472d70d4900321e09310983f9380eaa",
-         intel: "c7c6265d51d0d9abd1a69c6467866f60d443a6e34667d54bf8354e576598a08e"
+  version "0.13.1"
+  sha256 arm:   "e828c5ccc68dbde5459333dd353b8fa864d6c3d68ce9849c77afbce77ee721af",
+         intel: "982089d5249a5e20cd3d99b7ee61ec0db09f165910dc78cdb2780309329990e1"
 
   url "https://github.com/tluo-github/quotlet/releases/download/v#{version}/Quotlet-#{version}-#{arch}.zip"
   name "Quotlet"
