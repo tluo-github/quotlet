@@ -33,7 +33,7 @@ final class Store: ObservableObject {
     @Published private(set) var needsProxyHint = false
     /// 上次失败是不是被限流（429）。限流时不能每分钟重试，否则限流会一直持续。
     private var rateLimited = false
-    /// 由 `desk-cli` 返回的主账号冷却截止时间与旧数据标记（约定 A）
+    /// 由 `haiyin` 返回的主账号冷却截止时间与旧数据标记（约定 A）
     @Published private(set) var claudeCooldownUntil: Date?
     private var claudeNextFetchAfter: Date?
     private var claudeIsStale = false
@@ -121,14 +121,14 @@ final class Store: ObservableObject {
     var sharedClaude: SharedQuota? {
         let now = Date()
         let main = claudeClixAccounts.first(where: \.isDefault) ?? claudeClixAccounts.first
-        if usageAPIEnabled, Clix.hasDeskCLI, let email = SharedQuotaResolver.normalizedEmail(main?.email) {
+        if usageAPIEnabled, Clix.hasHaiyin, let email = SharedQuotaResolver.normalizedEmail(main?.email) {
             return SharedCloud.shared.quota(.claude, email: email, localObservedAt: localClaudeObservedAt, now: now)
         }
         return SharedCloud.shared.quota(.claude, localObservedAt: localClaudeObservedAt, localLimits: localClaudeRawLimits(now: now), now: now)
     }
     var sharedCodex: SharedQuota? {
         let now = Date()
-        if Clix.hasDeskCLI, let email = SharedQuotaResolver.normalizedEmail(codexClixAccounts.first(where: \.isDefault)?.email) {
+        if Clix.hasHaiyin, let email = SharedQuotaResolver.normalizedEmail(codexClixAccounts.first(where: \.isDefault)?.email) {
             return SharedCloud.shared.quota(.codex, email: email, localObservedAt: localCodexLimits?.observedAt, now: now)
         }
         return SharedCloud.shared.quota(.codex, localObservedAt: localCodexLimits?.observedAt, localLimits: localCodexLimits?.limitItems(now: now) ?? [], now: now)
@@ -136,7 +136,7 @@ final class Store: ObservableObject {
     var sharedGemini: SharedQuota? {
         let now = Date()
         let account = local?.geminiQuota.activeKey ?? local?.geminiLimits?.account?.key ?? "default"
-        if Clix.hasDeskCLI, let email = local?.geminiQuota.emailByKey[account] {
+        if Clix.hasHaiyin, let email = local?.geminiQuota.emailByKey[account] {
             return SharedCloud.shared.quota(.gemini, email: email, localObservedAt: local?.geminiLimits?.observedAt, now: now)
         }
         return SharedCloud.shared.quota(.gemini, account: account, localObservedAt: local?.geminiLimits?.observedAt,
@@ -245,8 +245,8 @@ final class Store: ObservableObject {
         }
         quotaEstimator.observe(merged, at: snap.observedAt, messages: local?.messages ?? [])
         Notifier.shared.evaluate(merged)
-        // statusLine 没有账号邮箱。有 AgentDesk 时由带账号的官方读数负责上报。
-        if !usageAPIEnabled || !Clix.hasDeskCLI { CloudSync.shared.usageUpdated(merged, at: snap.observedAt) }
+        // statusLine 没有账号邮箱。有海印时由带账号的官方读数负责上报。
+        if !usageAPIEnabled || !Clix.hasHaiyin { CloudSync.shared.usageUpdated(merged, at: snap.observedAt) }
         HistoryStore.shared.record(provider: "claude", items: merged.limits, at: snap.observedAt)
         exportLiveQuota(now: now)
     }
@@ -413,7 +413,7 @@ final class Store: ObservableObject {
             let live = current || liveKeys.contains(key)
             let hint = throttleByKey[key]?.statusHint(observedAt: cached?.observedAt, now: now)
             let shared: SharedQuota?
-            if Clix.hasDeskCLI, let email = cached?.account?.email {
+            if Clix.hasHaiyin, let email = cached?.account?.email {
                 shared = SharedCloud.shared.quota(.gemini, email: email, localObservedAt: cached?.observedAt, now: now)
             } else {
                 shared = SharedCloud.shared.quota(.gemini, account: key, localObservedAt: cached?.observedAt,
@@ -473,7 +473,7 @@ final class Store: ObservableObject {
             if claudeStatusLineEnabled, let snap = ClaudeStatusLineManager.shared.latest {
                 applyStatusLineSnapshot(snap)
             }
-            if !Clix.hasDeskCLI, let current = usage, let updatedAt = lastUpdated {
+            if !Clix.hasHaiyin, let current = usage, let updatedAt = lastUpdated {
                 CloudSync.shared.usageUpdated(current, at: updatedAt)
             }
         } else if claudeStatusLineEnabled, let snap = ClaudeStatusLineManager.shared.latest {
@@ -614,7 +614,7 @@ final class Store: ObservableObject {
     func refreshAll() {
         ClaudeStatusLineManager.shared.reloadFromDisk(notify: true)
         refreshUsage(force: true)
-        if !Clix.hasDeskCLI {
+        if !Clix.hasHaiyin {
             refreshClaudeClix(force: true)
         }
         refreshCodexClix(force: true)
@@ -657,7 +657,7 @@ final class Store: ObservableObject {
         return throttle.statusHint(observedAt: observed, now: now)
     }
 
-    /// 装了 clix / desk-cli 时读取它的 Codex 档案额度；独立于本地日志扫描，慢或失败都不影响主账号。
+    /// 装了 clix / haiyin 时读取它的 Codex 档案额度；独立于本地日志扫描，慢或失败都不影响主账号。
     private func refreshCodexClix(force: Bool = false) {
         guard !UserDefaults.standard.bool(forKey: "offline"), !isFetchingCodexClix else { return }
         guard force || Date().timeIntervalSince(lastCodexClixFetchAt) >= 60 else { return }
@@ -674,7 +674,7 @@ final class Store: ObservableObject {
             guard let accounts = read.data.flatMap(Clix.parseCodex(from:)) else { return }
             if accounts != codexClixAccounts { codexClixAccounts = accounts }
             let main = accounts.first(where: \.isDefault)
-            CloudSync.shared.codexDeskUsageUpdated(executable.kind == .deskCLI ? main : nil)
+            CloudSync.shared.codexDeskUsageUpdated(executable.kind == .haiyin ? main : nil)
             if let def = main?.codexLimits {
                 let now = Date()
                 HistoryStore.shared.record(provider: "codex", items: def.limitItems(now: now), at: def.observedAt)
@@ -710,7 +710,7 @@ final class Store: ObservableObject {
                                  sharedDeviceName: shared.map { $0.device_name ?? "Mac" }, note: mainNote, statusHint: mainHint)]
         for account in extras {
             let observedAt = account.lastSuccessAt ?? account.observedAt ?? .distantPast
-            if Clix.hasDeskCLI, let email = account.email,
+            if Clix.hasHaiyin, let email = account.email,
                let remote = SharedCloud.shared.quota(.codex, email: email, localObservedAt: observedAt, now: now) {
                 rows.append(AccountQuota(id: "codex-\(account.profile)", name: account.profile,
                                          plan: remote.plan, observedAt: remote.observedAt, limits: remote.limitItems(now: now),
@@ -731,10 +731,10 @@ final class Store: ObservableObject {
         return rows
     }
 
-    /// 装了 clix（非 desk-cli）时读取它的 Claude 额外档案额度；独立于主账号请求，clix 慢或失败都不影响主账号。
+    /// 装了 clix（非 haiyin）时读取它的 Claude 额外档案额度；独立于主账号请求，clix 慢或失败都不影响主账号。
     private func refreshClaudeClix(force: Bool = false) {
         guard usageAPIEnabled, !UserDefaults.standard.bool(forKey: "offline"), !isFetchingClaudeClix else { return }
-        guard !Clix.hasDeskCLI else { return }
+        guard !Clix.hasHaiyin else { return }
         guard Clix.executable() != nil else {
             if !claudeClixAccounts.isEmpty { claudeClixAccounts = [] }
             return
@@ -750,7 +750,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Claude 有 clix / desk-cli 档案时的多账号行：主账号在前，其余档案按名字排。
+    /// Claude 有 clix / haiyin 档案时的多账号行：主账号在前，其余档案按名字排。
     /// 没有额外档案（或额外档案都是主账号同一个账号）时返回空，面板照旧按单账号显示。
     func claudeAccountQuotas(now: Date) -> [AccountQuota] {
         let extras = Clix.distinctExtraAccounts(claudeClixAccounts)
@@ -769,7 +769,7 @@ final class Store: ObservableObject {
                                  note: mainNote, statusHint: mainHint)]
         for account in extras {
             let observedAt = account.lastSuccessAt ?? account.observedAt ?? .distantPast
-            if Clix.hasDeskCLI, let email = account.email,
+            if Clix.hasHaiyin, let email = account.email,
                let remote = SharedCloud.shared.quota(.claude, email: email, localObservedAt: observedAt, now: now) {
                 rows.append(AccountQuota(id: "claude-\(account.profile)", name: account.profile,
                                          plan: planTitle(remote.plan), observedAt: remote.observedAt, limits: remote.limitItems(now: now),
@@ -795,9 +795,9 @@ final class Store: ObservableObject {
         // -offline YES：截图 / 录屏时只用本地缓存，不请求接口
         if UserDefaults.standard.bool(forKey: "offline") { return }
 
-        // 有 desk-cli 时 Claude 额度一律从它拿（包括主账号），不再直接调 UsageAPI.fetch 联网
-        if Clix.hasDeskCLI {
-            refreshClaudeViaDeskCLI(force: force)
+        // 有 haiyin 时 Claude 额度一律从它拿（包括主账号），不再直接调 UsageAPI.fetch 联网
+        if Clix.hasHaiyin {
+            refreshClaudeViaHaiyin(force: force)
             return
         }
 
@@ -848,8 +848,8 @@ final class Store: ObservableObject {
         }
     }
 
-    /// 通过 AgentDesk 的 `desk-cli usage claude --json` 获取全部 Claude 档案额度（含主账号），不直接访问 Anthropic。
-    private func refreshClaudeViaDeskCLI(force: Bool) {
+    /// 通过海印的 `haiyin usage claude --json` 获取全部 Claude 档案额度（含主账号），不直接访问 Anthropic。
+    private func refreshClaudeViaHaiyin(force: Bool) {
         guard !isLoading else { return }
         isLoading = true
         lastAttempt = Date()
@@ -860,10 +860,10 @@ final class Store: ObservableObject {
             guard !Task.isCancelled, usageAPIEnabled, generation == apiGeneration else { return }
             guard let accounts = read.data.flatMap(Clix.parseClaude(from:)) else {
                 if usage == nil {
-                    errorMessage = L("从 desk-cli 获取 Claude 额度失败，稍后自动重试。",
-                                     "Failed to read Claude quota from desk-cli; will retry shortly.",
-                                     ja: "desk-cli から Claude の使用枠を取得できませんでした。しばらくして再試行します。",
-                                     ko: "desk-cli에서 Claude 한도를 읽지 못했습니다. 잠시 후 다시 시도합니다.")
+                    errorMessage = L("从 haiyin 获取 Claude 额度失败，稍后自动重试。",
+                                     "Failed to read Claude quota from haiyin; will retry shortly.",
+                                     ja: "haiyin から Claude の使用枠を取得できませんでした。しばらくして再試行します。",
+                                     ko: "haiyin에서 Claude 한도를 읽지 못했습니다. 잠시 후 다시 시도합니다.")
                 }
                 return
             }
@@ -1024,7 +1024,7 @@ final class Store: ObservableObject {
     }
 
     /// 用当前代理设置请求一次额度接口（不回退直连），成功的话顺便更新数据。
-    /// 装有 `desk-cli` 时改由 `desk-cli` 查询，不再直接访问 Anthropic 接口。
+    /// 装有 `haiyin` 时改由 `haiyin` 查询，不再直接访问 Anthropic 接口。
     func testConnection() {
         guard usageAPIEnabled, !isTesting else { return }
         isTesting = true
@@ -1034,7 +1034,7 @@ final class Store: ObservableObject {
         connectionTask = Task {
             defer { if generation == apiGeneration { isTesting = false } }
             let start = Date()
-            if Clix.hasDeskCLI {
+            if Clix.hasHaiyin {
                 let read = await Clix.usage(.claude, force: true, timeout: 40)
                 guard !Task.isCancelled, usageAPIEnabled, generation == apiGeneration else { return }
                 if read.deferred {
@@ -1049,10 +1049,10 @@ final class Store: ObservableObject {
                 }
                 guard let accounts = read.data.flatMap(Clix.parseClaude(from:)),
                       let main = accounts.first(where: \.isDefault) ?? accounts.first else {
-                    connectionTest = (false, L("通过 desk-cli 获取 Claude 额度失败。",
-                                               "Failed to fetch Claude quota via desk-cli.",
-                                               ja: "desk-cli 経由での Claude 使用枠取得に失敗しました。",
-                                               ko: "desk-cli로 Claude 한도를 가져오지 못했습니다."))
+                    connectionTest = (false, L("通过 haiyin 获取 Claude 额度失败。",
+                                               "Failed to fetch Claude quota via haiyin.",
+                                               ja: "haiyin 経由での Claude 使用枠取得に失敗しました。",
+                                               ko: "haiyin로 Claude 한도를 가져오지 못했습니다."))
                     return
                 }
                 let now = Date()
@@ -1080,12 +1080,12 @@ final class Store: ObservableObject {
                     needsCredentialAuthorization = false
                     exportLiveQuota(now: now)
                     if let hint = main.statusHint(now: now) {
-                        connectionTest = (true, "\(hint)（desk-cli · \(ms) ms）")
+                        connectionTest = (true, "\(hint)（haiyin · \(ms) ms）")
                     } else {
-                        connectionTest = (true, L("通过 desk-cli 获取成功，用时 \(ms) 毫秒",
-                                                  "Fetched via desk-cli in \(ms) ms",
-                                                  ja: "desk-cli で取得しました（\(ms) ms）",
-                                                  ko: "desk-cli로 가져옴 (\(ms) ms)"))
+                        connectionTest = (true, L("通过 haiyin 获取成功，用时 \(ms) 毫秒",
+                                                  "Fetched via haiyin in \(ms) ms",
+                                                  ja: "haiyin で取得しました（\(ms) ms）",
+                                                  ko: "haiyin로 가져옴 (\(ms) ms)"))
                     }
                 } else {
                     connectionTest = (false, main.statusHint(now: now) ?? main.error ?? L("暂无额度数据", "No quota data yet", ja: "使用枠データなし", ko: "한도 데이터 없음"))

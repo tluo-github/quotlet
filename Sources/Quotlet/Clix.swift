@@ -1,13 +1,13 @@
 import Foundation
 
-/// AgentDesk（desk-cli）与 clix（https://github.com/tluo-github/clix）：
-/// 可选的多账号额度中间层。优先使用 `~/.agent-desk/bin/desk-cli`，找不到再找 `clix`，都没有则保持原有行为。
+/// 海印（haiyin）与 clix（https://github.com/tluo-github/clix）：
+/// 可选的多账号额度中间层。优先使用 `~/.haiyin/bin/haiyin`，再查 PATH 里的 `haiyin`，最后找 `clix`，都没有则保持原有行为。
 /// 输出里必须带 clix_version 才认，防止误用别的同名程序。
 enum Clix {
     enum Tool: String { case claude, codex, agy }
 
     enum ProviderKind: Equatable {
-        case deskCLI
+        case haiyin
         case clix
     }
 
@@ -21,10 +21,10 @@ enum Clix {
         var deferred = false
     }
 
-    /// 约定 A 根字段：区分旧版 clix 与 AgentDesk 的 `desk-cli`（schema 2）。
+    /// 约定 A 根字段：区分旧版 clix 与海印的 `haiyin`（schema 2）。
     struct ReportMetadata: Equatable {
         var usageSchema: Int?
-        var isDeskCLI: Bool
+        var isHaiyin: Bool
     }
 
     /// 约定 A 账号级限频 / 冷却状态。
@@ -58,14 +58,17 @@ enum Clix {
         return iso.date(from: str) ?? isoFractional.date(from: str)
     }
 
-    /// 优先查找 `~/.agent-desk/bin/desk-cli`，找不到再查 PATH / 常见目录里的 `clix`。
+    /// 优先查找 `~/.haiyin/bin/haiyin`，再查 PATH 里的 `haiyin`，最后回退到 `clix`。
     static func resolveExecutable(
         home: String = FileManager.default.homeDirectoryForCurrentUser.path,
         searchDirectories: [String] = CLICapabilityProber.defaultSearchDirectories(),
         fileManager: FileManager = .default
     ) -> ResolvedExecutable? {
-        if let deskCLI = deskCLIPath(home: home, fileManager: fileManager) {
-            return ResolvedExecutable(kind: .deskCLI, path: deskCLI)
+        let bin = (home as NSString).appendingPathComponent(".haiyin/bin")
+        if let haiyin = CLICapabilityProber.findExecutable(named: "haiyin",
+                                                           searchDirectories: [bin] + searchDirectories,
+                                                           fileManager: fileManager) {
+            return ResolvedExecutable(kind: .haiyin, path: haiyin)
         }
         if let clixPath = CLICapabilityProber.findExecutable(named: "clix",
                                                              searchDirectories: searchDirectories,
@@ -77,30 +80,22 @@ enum Clix {
 
     static func executable() -> String? { resolveExecutable()?.path }
 
-    /// 当前机器是否装有 AgentDesk 的 `desk-cli`。
-    static var hasDeskCLI: Bool { deskCLIPath(home: FileManager.default.homeDirectoryForCurrentUser.path, fileManager: .default) != nil }
+    /// 当前机器是否装有海印的 `haiyin`。
+    static var hasHaiyin: Bool { resolveExecutable()?.kind == .haiyin }
 
-    private static func deskCLIPath(home: String, fileManager: FileManager) -> String? {
-        let path = (home as NSString).appendingPathComponent(".agent-desk/bin/desk-cli")
-        var isDir: ObjCBool = false
-        guard fileManager.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
-              fileManager.isExecutableFile(atPath: path) else { return nil }
-        return path
-    }
-
-    /// 构造 `usage` 子命令参数：`desk-cli` 手动刷新传 `--max-age 60`（防 429），旧 `clix` 保持 `--max-age 15`。
+    /// 构造 `usage` 子命令参数：`haiyin` 手动刷新传 `--max-age 60`（防 429），旧 `clix` 保持 `--max-age 15`。
     static func usageArguments(tool: Tool, force: Bool, kind: ProviderKind) -> [String] {
         var args = ["usage", tool.rawValue, "--json"]
         if force {
-            args.append(contentsOf: ["--max-age", kind == .deskCLI ? "60" : "15"])
+            args.append(contentsOf: ["--max-age", kind == .haiyin ? "60" : "15"])
         }
         return args
     }
 
-    /// 运行 `desk-cli` 或 `clix` 的 `usage <tool> --json`。
+    /// 运行 `haiyin` 或 `clix` 的 `usage <tool> --json`。
     static func usage(_ tool: Tool, force: Bool, timeout: TimeInterval) async -> UsageRead {
         guard let resolved = resolveExecutable() else { return UsageRead() }
-        let cache = resolved.kind == .deskCLI ? deskCache(tool) : nil
+        let cache = resolved.kind == .haiyin ? haiyinCache(tool) : nil
         return await readUsage(tool, force: force, kind: resolved.kind, cache: cache, defersRefresh: { emails in
             let provider: Source = tool == .agy ? .gemini : (tool == .claude ? .claude : .codex)
             return await SharedCloud.shared.defersQuotaRefresh(provider, emails: emails)
@@ -111,9 +106,9 @@ enum Clix {
 
     static func readUsage(_ tool: Tool, force: Bool, kind: ProviderKind, cache: Data?,
                           defersRefresh: ([String]) async -> Bool, run: ([String]) async -> Data?) async -> UsageRead {
-        if kind == .deskCLI, let cache, let items = section(tool, in: cache)?["accounts"] as? [[String: Any]] {
+        if kind == .haiyin, let cache, let items = section(tool, in: cache)?["accounts"] as? [[String: Any]] {
             let emails = items.compactMap { SharedQuotaResolver.normalizedEmail($0["email"] as? String) }
-            // desk-cli 按工具查询全部档案，没有单账号刷新开关。保护其中一个账号时，整个工具只读缓存。
+            // haiyin 按工具查询全部档案，没有单账号刷新开关。保护其中一个账号时，整个工具只读缓存。
             if !emails.isEmpty, await defersRefresh(emails) { return UsageRead(data: cache, deferred: true) }
         }
         guard !Task.isCancelled else { return UsageRead() }
@@ -121,25 +116,25 @@ enum Clix {
         return UsageRead(data: await run(arguments))
     }
 
-    /// 直接读 AgentDesk 原子写入的报告。即使缓存过期，读取文件也不会联网或碰钥匙串。
-    static func deskCache(_ tool: Tool, accountsRoot: URL? = nil) -> Data? {
-        let override = ProcessInfo.processInfo.environment["DESK_ACCOUNTS_HOME"]
+    /// 直接读海印原子写入的报告。即使缓存过期，读取文件也不会联网或碰钥匙串。
+    static func haiyinCache(_ tool: Tool, accountsRoot: URL? = nil) -> Data? {
+        let override = ProcessInfo.processInfo.environment["HAIYIN_ACCOUNTS_HOME"]
         let root = accountsRoot ?? override.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-desk/accounts")
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".haiyin/accounts")
         let file = root.appendingPathComponent("usage-\(tool.rawValue).json")
         guard let data = try? Data(contentsOf: file),
               let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               report["accounts"] is [[String: Any]] else { return nil }
-        return try? JSONSerialization.data(withJSONObject: ["clix_version": 1, "desk_cli": true, tool.rawValue: report])
+        return try? JSONSerialization.data(withJSONObject: ["clix_version": 1, "haiyin": true, tool.rawValue: report])
     }
 
-    /// 取出汇总输出的根元信息（`usage_schema` / `desk_cli`）。必须带 `clix_version` 才认。
+    /// 取出汇总输出的根元信息（`usage_schema` / `haiyin`）。必须带 `clix_version` 才认。
     static func parseMetadata(from data: Data) -> ReportMetadata? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               root["clix_version"] != nil else { return nil }
         let schema = (root["usage_schema"] as? NSNumber)?.intValue
-        let isDeskCLI = (root["desk_cli"] as? Bool) ?? false
-        return ReportMetadata(usageSchema: schema, isDeskCLI: isDeskCLI)
+        let isHaiyin = (root["haiyin"] as? Bool) ?? false
+        return ReportMetadata(usageSchema: schema, isHaiyin: isHaiyin)
     }
 
     /// 取出汇总输出里某个工具的部分：{"clix_version":1, "claude":{…}, "codex":{…}, "agy":{…}}。
@@ -220,7 +215,7 @@ enum Clix {
         }
     }
 
-    /// 解析 `desk-cli / clix usage claude --json`：每个档案的 usage 是 /api/oauth/usage 的原样返回，按 Quotlet 自己的规则解析。
+    /// 解析 `haiyin / clix usage claude --json`：每个档案的 usage 是 /api/oauth/usage 的原样返回，按 Quotlet 自己的规则解析。
     static func parseClaude(from data: Data) -> [ClaudeAccount]? {
         guard let section = section(.claude, in: data),
               let items = section["accounts"] as? [[String: Any]] else { return nil }
@@ -301,7 +296,7 @@ enum Clix {
         return (lim.primary != nil || lim.secondary != nil) ? lim : nil
     }
 
-    /// 解析 `desk-cli / clix usage codex --json`。
+    /// 解析 `haiyin / clix usage codex --json`。
     static func parseCodex(from data: Data) -> [CodexAccount]? {
         guard let section = section(.codex, in: data),
               let items = section["accounts"] as? [[String: Any]] else { return nil }

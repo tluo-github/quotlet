@@ -119,16 +119,16 @@ final class ClixTests: XCTestCase {
                                                        account("alias", "main@example.com")]).isEmpty)
     }
 
-    func testResolvesDeskCLIBeforeClixAndUsesMaxAge60ForDeskCLI() throws {
+    func testResolvesHaiyinBeforeClixAndUsesMaxAge60ForHaiyin() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("quotlet-clix-resolve-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let binDir = tmp.appendingPathComponent("bin", isDirectory: true)
-        let deskBinDir = tmp.appendingPathComponent(".agent-desk/bin", isDirectory: true)
+        let haiyinBinDir = tmp.appendingPathComponent(".haiyin/bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: deskBinDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: haiyinBinDir, withIntermediateDirectories: true)
 
         func makeExecutable(_ url: URL) throws {
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
@@ -148,16 +148,22 @@ final class ClixTests: XCTestCase {
         XCTAssertEqual(Clix.usageArguments(tool: .claude, force: false, kind: .clix),
                        ["usage", "claude", "--json"])
 
-        // 3. 同时有 desk-cli 和 clix -> 优先 desk-cli，手动刷新传 --max-age 60
-        let deskURL = deskBinDir.appendingPathComponent("desk-cli")
-        try makeExecutable(deskURL)
-        let resolvedDesk = Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path])
-        XCTAssertEqual(resolvedDesk, Clix.ResolvedExecutable(kind: .deskCLI, path: deskURL.path))
-        XCTAssertEqual(Clix.usageArguments(tool: .claude, force: true, kind: .deskCLI),
+        // 3. PATH 里的 haiyin 优先于 clix
+        let pathURL = binDir.appendingPathComponent("haiyin")
+        try makeExecutable(pathURL)
+        XCTAssertEqual(Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path]),
+                       Clix.ResolvedExecutable(kind: .haiyin, path: pathURL.path))
+
+        // 4. 固定目录优先于 PATH，手动刷新传 --max-age 60
+        let haiyinURL = haiyinBinDir.appendingPathComponent("haiyin")
+        try makeExecutable(haiyinURL)
+        let resolvedHaiyin = Clix.resolveExecutable(home: tmp.path, searchDirectories: [binDir.path])
+        XCTAssertEqual(resolvedHaiyin, Clix.ResolvedExecutable(kind: .haiyin, path: haiyinURL.path))
+        XCTAssertEqual(Clix.usageArguments(tool: .claude, force: true, kind: .haiyin),
                        ["usage", "claude", "--json", "--max-age", "60"])
-        XCTAssertEqual(Clix.usageArguments(tool: .codex, force: true, kind: .deskCLI),
+        XCTAssertEqual(Clix.usageArguments(tool: .codex, force: true, kind: .haiyin),
                        ["usage", "codex", "--json", "--max-age", "60"])
-        XCTAssertEqual(Clix.usageArguments(tool: .agy, force: false, kind: .deskCLI),
+        XCTAssertEqual(Clix.usageArguments(tool: .agy, force: false, kind: .haiyin),
                        ["usage", "agy", "--json"])
     }
 
@@ -191,7 +197,7 @@ final class ClixTests: XCTestCase {
         let root: [String: Any] = [
             "clix_version": 1,
             "usage_schema": 2,
-            "desk_cli": true,
+            "haiyin": true,
             "generated_at": "2026-12-11T12:00:00+08:00",
             "claude": [
                 "generated_at": "2026-12-11T12:00:00+08:00",
@@ -250,7 +256,7 @@ final class ClixTests: XCTestCase {
 
         let meta = try XCTUnwrap(Clix.parseMetadata(from: data))
         XCTAssertEqual(meta.usageSchema, 2)
-        XCTAssertTrue(meta.isDeskCLI)
+        XCTAssertTrue(meta.isHaiyin)
 
         let claude = try XCTUnwrap(Clix.parseClaude(from: data))
         XCTAssertEqual(claude.count, 1)
