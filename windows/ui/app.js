@@ -455,11 +455,11 @@ export function renderStatsTab(p) {
 function renderSettingsTab(p) {
   const user = p.cloud_user
   return `<div class="settings-card">
-      <div class="section-title" style="margin:0">Quotlet Cloud</div>
+      <div class="section-title" style="margin:0">Zhiliang Cloud</div>
       ${user ? `
         <div class="settings-row">
           <div>
-            <div style="font-weight:600">${esc(user.name || user.email || 'Quotlet')}</div>
+            <div style="font-weight:600">${esc(user.name || user.email || 'Zhiliang')}</div>
             <div class="muted" style="font-size:10.5px">${esc(user.email || '')}</div>
           </div>
           <button class="btn secondary" data-action="logout">${tr('退出登录')}</button>
@@ -507,7 +507,7 @@ function renderSettingsTab(p) {
       </div>
     </div>
 
-    <div class="muted" style="font-size:10.5px;text-align:center">Quotlet for Windows v${esc(p.app_version || '0.13.3')}</div>`
+    <div class="muted" style="font-size:10.5px;text-align:center">Zhiliang for Windows v${esc(p.app_version || '0.13.3')}</div>`
 }
 
 function render() {
@@ -530,7 +530,7 @@ function render() {
 
   root.innerHTML = `
     <header class="header">
-      <span class="brand-title"><img src="assets/icon.png" alt="" />Quotlet</span>
+      <span class="brand-title"><img src="assets/icon.png" alt="" />知量 Zhiliang</span>
       <button class="account-btn ${user ? '' : 'signed-out'}" data-action="goto-settings">
         ${user ? `<span class="avatar">${esc(initial)}</span><span>${esc(user.name || user.email)}</span>` : `<span>${tr('登录')}</span>`}
       </button>
@@ -657,7 +657,7 @@ async function boot() {
   render()
 
   if (tauri?.event?.listen) {
-    tauri.event.listen('quotlet-state', (ev) => {
+    tauri.event.listen('zhiliang-state', (ev) => {
       if (ev?.payload) {
         uiState.payload = ev.payload
         render()

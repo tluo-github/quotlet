@@ -1,12 +1,12 @@
 [package]
-name = "quotlet-windows"
+name = "zhiliang-windows"
 version = "0.13.3"
-description = "Quotlet for Windows — Claude, Codex, and Gemini usage limits and live tok/s in the system tray"
+description = "Zhiliang for Windows — Claude, Codex, and Gemini usage limits and live tok/s in the system tray"
 authors = ["Tao Luo"]
 edition = "2021"
 
 [lib]
-name = "quotlet_windows_lib"
+name = "zhiliang_windows_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

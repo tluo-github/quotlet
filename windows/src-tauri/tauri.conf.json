@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Quotlet",
+  "productName": "Zhiliang",
   "version": "0.13.3",
   "identifier": "app.quotabar.windows",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Quotlet",
+        "title": "Zhiliang",
         "width": 324,
         "height": 780,
         "resizable": false,

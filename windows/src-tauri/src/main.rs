@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    quotlet_windows_lib::run();
+    zhiliang_windows_lib::run();
 }

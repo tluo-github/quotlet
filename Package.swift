@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "Quotlet",
+    name: "Zhiliang",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "Quotlet", path: "Sources/Quotlet", resources: [.process("ProviderAssets")]),
-        .testTarget(name: "QuotletTests", dependencies: ["Quotlet"])
+        .executableTarget(name: "Zhiliang", path: "Sources/Zhiliang", resources: [.process("ProviderAssets")]),
+        .testTarget(name: "ZhiliangTests", dependencies: ["Zhiliang"])
     ]
 )

@@ -232,7 +232,7 @@ mod tests {
         let snap = LocalSnapshot {
             messages: vec![MessageUsage {
                 ts: now - 1000,
-                project: "quotlet".to_string(),
+                project: "zhiliang".to_string(),
                 model: "claude-opus-5-5".to_string(),
                 source: "claude".to_string(),
                 tokens: TokenCount { output: 400, ..Default::default() },

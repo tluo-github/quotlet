@@ -392,7 +392,7 @@ async fn perform_full_refresh(app: &AppHandle, state: &AppState) -> AppPayload {
             }
         }
 
-        // Sync local data to Quotlet Cloud
+        // Sync local data to Zhiliang Cloud
         let sync_res = {
             let mut core = state.core.lock().await;
             let mut tracker = std::mem::take(&mut core.tracker);
@@ -428,7 +428,7 @@ async fn perform_full_refresh(app: &AppHandle, state: &AppState) -> AppPayload {
                 let mut core = state.core.lock().await;
                 core.creds = None;
                 core.tracker.reset();
-                core.last_error = Some("登录已失效，请重新登录 Quotlet Cloud".to_string());
+                core.last_error = Some("登录已失效，请重新登录 Zhiliang Cloud".to_string());
             }
             Err((_, msg)) => {
                 let mut core = state.core.lock().await;
@@ -441,7 +441,7 @@ async fn perform_full_refresh(app: &AppHandle, state: &AppState) -> AppPayload {
         let core = state.core.lock().await;
         build_payload(&core)
     };
-    let _ = app.emit("quotlet-state", &payload);
+    let _ = app.emit("zhiliang-state", &payload);
     payload
 }
 
@@ -483,7 +483,7 @@ async fn perform_fast_throughput_tick(app: &AppHandle, state: &AppState) -> AppP
         let core = state.core.lock().await;
         build_payload(&core)
     };
-    let _ = app.emit("quotlet-state", &payload);
+    let _ = app.emit("zhiliang-state", &payload);
     payload
 }
 
@@ -581,7 +581,7 @@ async fn logout_cloud(app: AppHandle, state: State<'_, AppState>) -> Result<AppP
     }
     let core = state.core.lock().await;
     let payload = build_payload(&core);
-    let _ = app.emit("quotlet-state", &payload);
+    let _ = app.emit("zhiliang-state", &payload);
     Ok(payload)
 }
 
@@ -634,17 +634,17 @@ pub fn run() {
             quit_app,
         ])
         .setup(move |app| {
-            let show_i = MenuItem::with_id(app, "show", "打开 Quotlet", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "打开知量 (Zhiliang)", true, None::<&str>)?;
             let refresh_i = MenuItem::with_id(app, "refresh", "立即刷新", true, None::<&str>)?;
             let web_i = MenuItem::with_id(app, "web", "打开网页版 (app.quotlet.com)", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &refresh_i, &web_i, &quit_i])?;
 
             let state_for_menu = app_state.clone();
-            let mut tray_builder = TrayIconBuilder::with_id("quotlet-tray")
+            let mut tray_builder = TrayIconBuilder::with_id("zhiliang-tray")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Quotlet")
+                .tooltip("Zhiliang")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -734,5 +734,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Quotlet for Windows");
+        .expect("error while running Zhiliang for Windows");
 }

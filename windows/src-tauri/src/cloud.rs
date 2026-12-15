@@ -130,7 +130,7 @@ fn parse_query_param(query: &str, key: &str) -> Option<String> {
     None
 }
 
-/// 启动本地 127.0.0.1 回环回调并打开默认浏览器登录 Quotlet Cloud（PKCE）。
+/// 启动本地 127.0.0.1 回环回调并打开默认浏览器登录 Zhiliang Cloud（PKCE）。
 pub async fn login_with_browser<F>(base_url: &str, open_url: F) -> Result<CloudCredentials, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
@@ -169,7 +169,7 @@ where
             let got_state = parse_query_param(query, "state");
             if let (Some(c), Some(s)) = (got_code, got_state) {
                 if s == state && !c.is_empty() {
-                    let html = "<!doctype html><meta charset='utf-8'><body style='font-family:system-ui;padding:48px;text-align:center'><h2>Quotlet 登录成功</h2><p>你可以关闭此页面并回到 Quotlet 托盘面板。</p></body>";
+                    let html = "<!doctype html><meta charset='utf-8'><body style='font-family:system-ui;padding:48px;text-align:center'><h2>知量（Zhiliang）登录成功</h2><p>你可以关闭此页面并回到知量托盘面板。</p></body>";
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         html.len(),

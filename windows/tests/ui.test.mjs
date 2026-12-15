@@ -69,7 +69,7 @@ test('SpeedOrb 交通工具档位、倒计时精准拆段与多 Google 账号渲
   const statsHtml = renderStatsTab({
     now,
     daily_rows: [
-      { day: todayDay, project: 'quotlet', model: 'gemini-4-neon-high', source: 'gemini', tokens: { input: 200_000, output: 100_000, cache_read: 500_000, cache_write: 0 }, requests: 2 },
+      { day: todayDay, project: 'zhiliang', model: 'gemini-4-neon-high', source: 'gemini', tokens: { input: 200_000, output: 100_000, cache_read: 500_000, cache_write: 0 }, requests: 2 },
     ],
     project_rules: [],
   })
