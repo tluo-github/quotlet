@@ -24,7 +24,7 @@ enum Clix {
     /// 约定 A 根字段：区分旧版 clix 与海印的 `haiyin`（schema 2）。
     struct ReportMetadata: Equatable {
         var usageSchema: Int?
-        var isDeskCLI: Bool
+        var isHaiyin: Bool
     }
 
     /// 约定 A 账号级限频 / 冷却状态。
@@ -125,16 +125,16 @@ enum Clix {
         guard let data = try? Data(contentsOf: file),
               let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               report["accounts"] is [[String: Any]] else { return nil }
-        return try? JSONSerialization.data(withJSONObject: ["clix_version": 1, "desk_cli": true, tool.rawValue: report])
+        return try? JSONSerialization.data(withJSONObject: ["clix_version": 1, "haiyin": true, tool.rawValue: report])
     }
 
-    /// 取出汇总输出的根元信息（`usage_schema` / `desk_cli`）。必须带 `clix_version` 才认。
+    /// 取出汇总输出的根元信息（`usage_schema` / `haiyin`）。必须带 `clix_version` 才认。
     static func parseMetadata(from data: Data) -> ReportMetadata? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               root["clix_version"] != nil else { return nil }
         let schema = (root["usage_schema"] as? NSNumber)?.intValue
-        let isDeskCLI = (root["desk_cli"] as? Bool) ?? false
-        return ReportMetadata(usageSchema: schema, isDeskCLI: isDeskCLI)
+        let isHaiyin = (root["haiyin"] as? Bool) ?? false
+        return ReportMetadata(usageSchema: schema, isHaiyin: isHaiyin)
     }
 
     /// 取出汇总输出里某个工具的部分：{"clix_version":1, "claude":{…}, "codex":{…}, "agy":{…}}。

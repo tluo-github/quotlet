@@ -197,7 +197,7 @@ final class ClixTests: XCTestCase {
         let root: [String: Any] = [
             "clix_version": 1,
             "usage_schema": 2,
-            "desk_cli": true,
+            "haiyin": true,
             "generated_at": "2026-12-11T12:00:00+08:00",
             "claude": [
                 "generated_at": "2026-12-11T12:00:00+08:00",
@@ -256,7 +256,7 @@ final class ClixTests: XCTestCase {
 
         let meta = try XCTUnwrap(Clix.parseMetadata(from: data))
         XCTAssertEqual(meta.usageSchema, 2)
-        XCTAssertTrue(meta.isDeskCLI)
+        XCTAssertTrue(meta.isHaiyin)
 
         let claude = try XCTUnwrap(Clix.parseClaude(from: data))
         XCTAssertEqual(claude.count, 1)

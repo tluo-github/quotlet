@@ -252,7 +252,7 @@ final class LiveQuotaTests: XCTestCase {
         ]
         let report: [String: Any] = [
             "clix_version": 1,
-            "desk_cli": true,
+            "haiyin": true,
             "usage_schema": 2,
             "agy": [
                 "keychain_profile": "zhuli",
