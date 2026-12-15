@@ -1,9 +1,9 @@
 cask "zhiliang" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.13.3"
-  sha256 arm:   "158c9c37719d5f70610a2e6e1cabdb9fd1c22ee98e8e978fca98a9668a0b12e3",
-         intel: "a242da9c3d8e104fa32dd98a9022a81e825c708bfe6cacd630ced963f88a972c"
+  version "0.14.0"
+  sha256 arm:   "41058244de39ed7822a70d5f4275127eb5f55665b001ffea2900440d26d6cbb0",
+         intel: "03e841ab97b8bb138d02c3cdec8bc8c9e1fe4929c573b908bf9e8a45a822b40a"
 
   url "https://github.com/tluo-github/zhiliang/releases/download/v#{version}/Zhiliang-#{version}-#{arch}.zip"
   name "Zhiliang"
