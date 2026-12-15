@@ -223,14 +223,14 @@ final class LiveQuotaTests: XCTestCase {
         XCTAssertEqual(secondSnap.generatedAt, "2026-12-11T12:00:10+08:00")
     }
 
-    func testAgyIdentityPrefersDeskCLIDataAndFallsBackToLocalService() throws {
+    func testAgyIdentityPrefersHaiyinDataAndFallsBackToLocalService() throws {
         let tClix = try date("2026-12-11T12:05:00+08:00")
         let tNewerCache = try date("2026-12-11T12:08:00+08:00")
         let now = try date("2026-12-11T12:10:00+08:00")
         let reset5h = try date("2026-12-11T16:45:00+08:00")
         let reset7d = try date("2026-12-15T10:46:00+08:00")
 
-        // 1. 构造 desk-cli usage agy --json：
+        // 1. 构造 haiyin usage agy --json：
         //    - zhuli 有大写邮箱与完整 usage（时间较旧：12:05）
         //    - luotao 有大写邮箱与 profile，但本次 usage 为空（仍应保留 email/profile 映射）
         let zhuliUsage: [String: Any] = [
@@ -283,7 +283,7 @@ final class LiveQuotaTests: XCTestCase {
         XCTAssertEqual(clixRead.emailByKey[luotaoCanonical.key], "tluolovebruce@gmail.com")
         XCTAssertEqual(clixRead.profileByKey[luotaoCanonical.key], "luotao")
 
-        // 2. 模拟老版本磁盘缓存：zhuli 与 luotao 都没有 accountEmail，且 zhuli 的缓存时间(12:08)比 desk-cli(12:05)更新
+        // 2. 模拟老版本磁盘缓存：zhuli 与 luotao 都没有 accountEmail，且 zhuli 的缓存时间(12:08)比 haiyin(12:05)更新
         let cachedZhuli = GeminiLimits(
             plan: "Pro",
             buckets: [
@@ -302,7 +302,7 @@ final class LiveQuotaTests: XCTestCase {
             observedAt: tClix,
             account: GeminiAccount(key: luotaoCanonical.key, name: luotaoCanonical.name, email: nil)
         )
-        // 账号 3：不在 desk-cli 里，仅来自 Gemini 本机服务（GetUserStatus 返回含大写邮箱）
+        // 账号 3：不在 haiyin 里，仅来自 Gemini 本机服务（GetUserStatus 返回含大写邮箱）
         let localOnlyAccount = try XCTUnwrap(GeminiAccount(userStatus: ["userStatus": ["email": "LocalOnly.User@Gmail.com"]]))
         let localOnlyLimits = GeminiLimits(
             plan: "Ultra",
@@ -314,7 +314,7 @@ final class LiveQuotaTests: XCTestCase {
             account: localOnlyAccount
         )
 
-        // 3. 合并较旧的 desk-cli 读数进入较新缓存：保留 12:08 的额度(15% 已用)，同时补全 email
+        // 3. 合并较旧的 haiyin 读数进入较新缓存：保留 12:08 的额度(15% 已用)，同时补全 email
         var mergedAccounts = [cachedZhuli, cachedLuotao, localOnlyLimits]
         for clixLimits in clixRead.accounts {
             mergedAccounts = GeminiCache.replacing(clixLimits, in: mergedAccounts)
@@ -352,18 +352,18 @@ final class LiveQuotaTests: XCTestCase {
         let agyAccounts = decoded.accounts.filter { $0.tool == "agy" }
         XCTAssertEqual(agyAccounts.count, 3)
 
-        // zhuli：优先用 desk-cli 的小写 email 和 profile，且保留更新的 12:08 额度（15% 已用）
+        // zhuli：优先用 haiyin 的小写 email 和 profile，且保留更新的 12:08 额度（15% 已用）
         let zhuli = try XCTUnwrap(agyAccounts.first { $0.email == "juliazhu1517@gmail.com" })
         XCTAssertEqual(zhuli.profile, "zhuli")
         XCTAssertEqual(zhuli.plan, "Pro")
         XCTAssertEqual(zhuli.windows.first?.usedPercent ?? -1, 15.0, accuracy: 0.01)
 
-        // luotao：desk-cli 无 usage 但有 email/profile，仍正确补全
+        // luotao：haiyin 无 usage 但有 email/profile，仍正确补全
         let luotao = try XCTUnwrap(agyAccounts.first { $0.email == "tluolovebruce@gmail.com" })
         XCTAssertEqual(luotao.profile, "luotao")
         XCTAssertEqual(luotao.windows.first?.usedPercent ?? -1, 98.0, accuracy: 0.01)
 
-        // localOnly：desk-cli 里对不上，回退使用 Gemini 本机服务的小写 email，profile 为 nil
+        // localOnly：haiyin 里对不上，回退使用 Gemini 本机服务的小写 email，profile 为 nil
         let localOnly = try XCTUnwrap(agyAccounts.first { $0.email == "localonly.user@gmail.com" })
         XCTAssertNil(localOnly.profile)
         XCTAssertEqual(localOnly.plan, "Ultra")

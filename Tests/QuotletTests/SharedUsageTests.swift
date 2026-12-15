@@ -31,11 +31,11 @@ final class SharedUsageTests: XCTestCase {
         ]}
         """.utf8)
         try deskReport.write(to: directory.appendingPathComponent("usage-claude.json"))
-        let cache = try XCTUnwrap(Clix.deskCache(.claude, accountsRoot: directory))
+        let cache = try XCTUnwrap(Clix.haiyinCache(.claude, accountsRoot: directory))
 
         for (age, force) in [(299.0, false), (299.0, true), (300.0, false), (301.0, true)] {
             var calls: [[String]] = []
-            let result = await Clix.readUsage(.claude, force: force, kind: .deskCLI, cache: cache, defersRefresh: { emails in
+            let result = await Clix.readUsage(.claude, force: force, kind: .haiyin, cache: cache, defersRefresh: { emails in
                 XCTAssertEqual(emails, [email, "other@example.com"])
                 return SharedQuotaResolver.defersRefresh(rows, provider: .claude, emails: emails, deviceID: "me",
                                                          macIDs: ["me", "other"], now: observed.addingTimeInterval(age))
@@ -63,7 +63,7 @@ final class SharedUsageTests: XCTestCase {
         """.utf8)
         for now in [until.addingTimeInterval(-1), until] {
             var launches = 0
-            let read = await Clix.readUsage(.codex, force: true, kind: .deskCLI, cache: cache, defersRefresh: { emails in
+            let read = await Clix.readUsage(.codex, force: true, kind: .haiyin, cache: cache, defersRefresh: { emails in
                 SharedQuotaResolver.defersRefresh(rows, provider: .codex, emails: emails, deviceID: "me",
                                                   macIDs: ["me", "other"], now: now)
             }, run: { _ in
@@ -90,11 +90,11 @@ final class SharedUsageTests: XCTestCase {
         XCTAssertNil(rows[4].cooldownUntil)
     }
 
-    func testLegacyClixAndMissingDeskCacheKeepExistingCommandArguments() async {
+    func testLegacyClixAndMissingHaiyinCacheKeepExistingCommandArguments() async {
         let cache = Data("""
         {"clix_version":1,"agy":{"accounts":[{"profile":"work","email":"one@example.com"}]}}
         """.utf8)
-        let cases: [(Clix.ProviderKind, Data?, String)] = [(.clix, cache, "15"), (.deskCLI, nil, "60")]
+        let cases: [(Clix.ProviderKind, Data?, String)] = [(.clix, cache, "15"), (.haiyin, nil, "60")]
         for (kind, data, age) in cases {
             let read = await Clix.readUsage(.agy, force: true, kind: kind, cache: data, defersRefresh: { _ in
                 XCTFail("应直接执行原命令")

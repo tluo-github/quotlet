@@ -61,11 +61,11 @@ struct GeminiQuotaRead {
     var runningKeys: Set<String> = []
     /// 当无法识别 CLI 登录账号时，通过 `agy usage --json` 获取的匿名实时 CLI 额度回退。
     var cliLimits: GeminiLimits? = nil
-    /// 由 `desk-cli / clix` 提供的账号档案名（按 account.key 索引），供 live-quota.json 参考。
+    /// 由 `haiyin / clix` 提供的账号档案名（按 account.key 索引），供 live-quota.json 参考。
     var profileByKey: [String: String] = [:]
-    /// 由 `desk-cli / clix` 提供的账号邮箱（按 account.key 索引，已转小写），供 live-quota.json 优先使用。
+    /// 由 `haiyin / clix` 提供的账号邮箱（按 account.key 索引，已转小写），供 live-quota.json 优先使用。
     var emailByKey: [String: String] = [:]
-    /// 由 `desk-cli` 提供的账号冷却 / 旧数据状态（按 account.key 索引），供界面轻提示使用。
+    /// 由 `haiyin` 提供的账号冷却 / 旧数据状态（按 account.key 索引），供界面轻提示使用。
     var throttleByKey: [String: Clix.AccountThrottle] = [:]
 
     var primary: GeminiLimits? {
@@ -819,7 +819,7 @@ enum GeminiAPI {
 
     // MARK: clix（可选的多账号中间层）
 
-    /// `desk-cli / clix usage agy --json` 的解析结果：每个 agy 档案的额度、档案名、邮箱、冷却状态，以及钥匙串当前账号。
+    /// `haiyin / clix usage agy --json` 的解析结果：每个 agy 档案的额度、档案名、邮箱、冷却状态，以及钥匙串当前账号。
     struct ClixAgyRead {
         var accounts: [GeminiLimits] = []
         var keychainAccount: GeminiAccount?
@@ -829,7 +829,7 @@ enum GeminiAPI {
         var deferred = false
     }
 
-    /// 解析 clix / desk-cli 汇总输出里的 agy 部分：
+    /// 解析 clix / haiyin 汇总输出里的 agy 部分：
     /// `{"clix_version":1, "agy":{"keychain_profile":…, "accounts":[{profile,email,observed_at,usage,error,last_success_at,stale,cooldown_until,next_fetch_after}]}}`，
     /// 其中 usage 是 `agy usage --json` 的原样输出。没有额度数据的账号（从未成功查询过）跳过额度，但仍记录其 email 与 profile 映射。
     static func parseClixAgyReport(from data: Data) -> ClixAgyRead? {
@@ -993,7 +993,7 @@ enum GeminiAPI {
         )
     }
 
-    /// 用已知的 desk-cli/clix 邮箱映射与本机服务账号补全 accounts 中缺失或未规范化的邮箱（优先 desk-cli/clix）。
+    /// 用已知的 haiyin/clix 邮箱映射与本机服务账号补全 accounts 中缺失或未规范化的邮箱（优先 haiyin/clix）。
     static func enrichAccountEmails(
         _ accounts: [GeminiLimits],
         clixEmailByKey: [String: String],
@@ -1006,7 +1006,7 @@ enum GeminiAPI {
                 knownByKey[acc.key] = email
             }
         }
-        // 高优先级：desk-cli / clix 的 agy 数据
+        // 高优先级：haiyin / clix 的 agy 数据
         for (key, email) in clixEmailByKey {
             if let normalized = GeminiCache.normalizedEmail(email) {
                 knownByKey[key] = normalized
@@ -1133,14 +1133,14 @@ enum GeminiAPI {
             if let clixAgy {
                 profileByKey = clixAgy.profileByKey
                 emailByKey = clixAgy.emailByKey
-                // 本次 clix/desk-cli 返回了最新冷却状态时覆盖旧记录
+                // 本次 clix/haiyin 返回了最新冷却状态时覆盖旧记录
                 throttleByKey = clixAgy.throttleByKey
             }
             if profileByKey != previousProfiles || emailByKey != previousEmails {
                 dirty = true
             }
 
-            // 用 desk-cli/clix 优先、本机服务回退补全所有缓存账号的 email（小写）
+            // 用 haiyin/clix 优先、本机服务回退补全所有缓存账号的 email（小写）
             let localKnownAccounts = runningCLI + [cliLogAuth?.account, cliAccount, hubAccount].compactMap { $0 }
             let enriched = enrichAccountEmails(accounts, clixEmailByKey: emailByKey, localAccounts: localKnownAccounts)
             if enriched.changed {

@@ -4,7 +4,7 @@ import Foundation
 //
 // 路径：~/Library/Application Support/Quotlet/live-quota.json
 // 写出方：Quotlet（整文件原子写入，内容有变化才写、最多 10 秒一次）
-// 读取方：AgentDesk 等本机工具（只读；generated_at 超过 2 分钟视为过期）
+// 读取方：海印等本机工具（只读；generated_at 超过 2 分钟视为过期）
 
 struct LiveQuotaSnapshot: Codable, Equatable {
     static let currentSchema = 1
@@ -97,7 +97,7 @@ enum LiveQuotaBuilder {
     }
 
     /// 解析 agy 账号写入 live-quota.json 时的 email（小写）与 profile：
-    /// 优先用 desk-cli / clix 的 agy 数据，对不上时再回退用 Gemini 本机服务里的账号邮箱。
+    /// 优先用 haiyin / clix 的 agy 数据，对不上时再回退用 Gemini 本机服务里的账号邮箱。
     static func resolveAgyIdentity(
         account: GeminiAccount,
         in quota: GeminiQuotaRead
@@ -176,7 +176,7 @@ enum LiveQuotaBuilder {
             ))
         }
 
-        // 2. Codex（主账号优先用本地日志与 desk-cli/clix 融合后的最新值；其余为额外档案）
+        // 2. Codex（主账号优先用本地日志与 haiyin/clix 融合后的最新值；其余为额外档案）
         let codexDefault = codexClixAccounts.first(where: \.isDefault)
         if let mainCodex = codexMainLimits ?? codexDefault?.codexLimits {
             let items = mainCodex.limitItems(now: now)
