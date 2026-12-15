@@ -1,9 +1,9 @@
 {
-  "name": "quotlet-windows",
+  "name": "zhiliang-windows",
   "version": "0.13.3",
   "private": true,
   "type": "module",
-  "description": "Quotlet for Windows — Claude, Codex, and Gemini usage limits, multi-account sync, and live tok/s in the system tray.",
+  "description": "Zhiliang for Windows — Claude, Codex, and Gemini usage limits, multi-account sync, and live tok/s in the system tray.",
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
     "tauri": "tauri",

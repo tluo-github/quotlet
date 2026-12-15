@@ -1,3 +1,3 @@
-/* 中文系统里 App 显示为「知量」；其他语言仍叫 Quotlet（Info.plist） */
+/* 中文系统里 App 显示为「知量」；其他语言显示 Zhiliang（Info.plist） */
 "CFBundleDisplayName" = "知量";
 "CFBundleName" = "知量";

@@ -1,16 +1,16 @@
-# Quotlet 系统架构文档
+# 知量（Zhiliang）系统架构文档
 
-Quotlet 是一款 macOS 原生菜单栏应用（Swift / SwiftUI，macOS 14+），用于统一监控本机 **Claude Code**、**Codex** 和 **Antigravity（Gemini）** 的额度剩余、重置时间、实时吞吐速度（tok/s）、会话活动、历史趋势与 API 等值费用，并可选同步到 Quotlet Cloud 在网页与手机端查看。
+知量（Zhiliang）是一款 macOS 原生菜单栏应用（Swift / SwiftUI，macOS 14+），用于统一监控本机 **Claude Code**、**Codex** 和 **Antigravity（Gemini）** 的额度剩余、重置时间、实时吞吐速度（tok/s）、会话活动、历史趋势与 API 等值费用，并可选同步到 Zhiliang Cloud 在网页与手机端查看。
 
 ---
 
 ## 1. 总体架构与目录结构
 
 ```text
-quotlet/
+zhiliang/
 ├── Package.swift                 # SwiftPM 工程定义（macOS 14+，零第三方 Swift 依赖）
-├── build.sh                      # 编译、打包 Quotlet.app、签名与发布脚本
-├── Sources/Quotlet/              # macOS 菜单栏客户端源码
+├── build.sh                      # 编译、打包 Zhiliang.app、签名与发布脚本
+├── Sources/Zhiliang/             # macOS 菜单栏客户端源码
 │   ├── App.swift                 # 应用入口（MenuBarExtra + URL 回调 AppDelegate）
 │   ├── Store.swift               # @MainActor 全局状态中心（定时刷新、FSEvents 联动、状态栏文本）
 │   ├── SessionScanner.swift      # Actor 并发扫描器 + Claude 日志解析 + LocalSnapshot 模型
@@ -37,8 +37,8 @@ quotlet/
 │   ├── KeychainAccess.swift      # 钥匙串静默读取保护（禁止后台意外弹窗）
 │   ├── Demo.swift / Snapshot.swift / Showcase.swift # 演示脱敏模式与自动截图工具
 │   └── ProviderAssets/           # 品牌图标（claude.png / codex.png / gemini.png）
-├── Tests/QuotletTests/           # 单元测试（估算器、通知去重、吞吐计算、FSEvents、Gemini、Hooks、远程指令安全与执行器）
-└── site/                         # 官方门户静态站点（Cloud / iOS / Android 位于独立私有仓库 zongchi（总持，原 quotlet-cloud））
+├── Tests/ZhiliangTests/          # 单元测试（估算器、通知去重、吞吐计算、FSEvents、Gemini、Hooks、远程指令安全与执行器）
+└── site/                         # 官方门户静态站点（Cloud / iOS / Android 位于独立私有仓库 zongchi（总持））
 ```
 
 ### 数据流全景
@@ -99,7 +99,7 @@ flowchart LR
 
 ## 2. 三大 AI 提供商的接入架构
 
-Quotlet 采用统一抽象：**本地会话/Token/速度**汇聚到 `LocalSnapshot`（区分 `Source`: `.claude` / `.codex` / `.gemini`），**配额窗口**统一映射为 `[LimitItem]`（全部归一化为 **已用百分比 0%~100%** + 重置时刻 `resetsAt`）。
+知量采用统一抽象：**本地会话/Token/速度**汇聚到 `LocalSnapshot`（区分 `Source`: `.claude` / `.codex` / `.gemini`），**配额窗口**统一映射为 `[LimitItem]`（全部归一化为 **已用百分比 0%~100%** + 重置时刻 `resetsAt`）。
 
 | 维度 | Claude Code (`UsageAPI.swift`) | Codex (`Codex.swift`) | Antigravity / Gemini (`Gemini.swift`) |
 | :--- | :--- | :--- | :--- |
@@ -156,7 +156,7 @@ Quotlet 采用统一抽象：**本地会话/Token/速度**汇聚到 `LocalSnapsh
 ### 4.2 视图层次 (`Views.swift` / `QuickUsage.swift` / `History.swift`)
 1. **顶部菜单栏 (`MenuBarExtra`)**：根据 `menuBarSource` 动态渲染对应来源的仪表盘图标和百分比（同时支持 5h + 周双窗口与仅周单窗口，Claude 关闭 API 时退化为「今日 Token」）。
 2. **主面板 (`ContentView`, 360pt 宽)**：
-   - **Header**：应用标题 + 右上角 Quotlet Cloud 账号入口。
+   - **Header**：应用标题 + 右上角 Zhiliang Cloud 账号入口。
    - **实时吞吐区 (`ThroughputView`)**：大数字总 tok/s + 动画速度球 + 状态栏来源下拉菜单 + 1/2/5 分钟吞吐曲线 + 分来源实时读数。
    - **三个标签页**：
      - **额度 (`UsageTab`)**：跨工具切换建议卡片（`AdviceCard`）→ 各来源 `ProviderGroup`（含 `LimitRow`，展示标签、重置时刻、带时间流逝竖线的进度条与已用百分比）→ 底部「今天」全来源聚合卡片（`TodayBlock`）。
@@ -177,7 +177,7 @@ Quotlet 采用统一抽象：**本地会话/Token/速度**汇聚到 `LocalSnapsh
 - **云同步与远程指令 (`CloudSync` / `CloudRealtime` / `HookManager` & `cloud/`)**：
   - 后端运行在 Cloudflare Workers（Hono + D1 SQLite + `UserHub` Durable Object），提供 GitHub OAuth 登录、设备管理、数据上报（`/api/ingest/*`）、WebSocket 实时通道（`/api/ws`）、远程指令接口（`/api/commands*`）与 Web 仪表盘（`app.quotlet.com`）。
   - 全面支持 `claude` / `codex` / `gemini` 三来源的额度、会话、每日 token、来源筛选、模型名格式化与网页内阈值告警，以及按 Mac 实测能力分发的远程指令。
-  - **精确状态 Hooks**：支持 `Quotlet --hook` 极速命令行分支写 `events.jsonl`，App 内通过 `DispatchSource` 监听并实时上报状态事件；默认关闭，登录后可开，退出登录自动清理。
+  - **精确状态 Hooks**：支持 `Zhiliang --hook` 极速命令行分支写 `events.jsonl`，App 内通过 `DispatchSource` 监听并实时上报状态事件；默认关闭，登录后可开，退出登录自动清理。
   - **远程指令安全边界**：默认关闭且仅目标 Mac 自身 token 可通过 `PATCH /api/devices/:id` 开启；仅允许在近 30 天出现过的项目目录内执行（由 Mac 本机解析规范化路径）；检测终端交互会话避免冲突并引导 `--fork-session`；支持可选本机弹窗确认与 `commands-history.json` 完整审计。
   - 客户端采用签名去重机制（仅数据变化时上报）+ 2 分钟在线心跳 + WebSocket 实时保活（网页断连自动回退轮询）；演示/截图/离线模式自动禁用联网与远程指令。
 - **官方门户 (`site/`)**：

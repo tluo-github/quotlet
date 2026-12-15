@@ -667,11 +667,11 @@ mod tests {
     fn parses_claude_codex_and_gemini_windows_paths() {
         let base = DateTime::parse_from_rfc3339("2026-12-07T10:00:00Z").unwrap().timestamp_millis();
         let claude = concat!(
-            r#"{"timestamp":"2026-12-07T09:59:55Z","sessionId":"s1","cwd":"C:\\Code\\quotlet","type":"user","message":{"content":"Build Windows app"}}"#, "\n",
-            r#"{"timestamp":"2026-12-07T09:59:59Z","sessionId":"s1","cwd":"C:\\Code\\quotlet","type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":400,"cache_read_input_tokens":1000}}}"#
+            r#"{"timestamp":"2026-12-07T09:59:55Z","sessionId":"s1","cwd":"C:\\Code\\zhiliang","type":"user","message":{"content":"Build Windows app"}}"#, "\n",
+            r#"{"timestamp":"2026-12-07T09:59:59Z","sessionId":"s1","cwd":"C:\\Code\\zhiliang","type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":400,"cache_read_input_tokens":1000}}}"#
         );
         let (sess, msgs, _) = parse_claude_file(claude, "fb", base).unwrap();
-        assert_eq!(sess.project, "quotlet");
+        assert_eq!(sess.project, "zhiliang");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].duration, Some(4.0));
 
@@ -687,11 +687,11 @@ mod tests {
         assert_eq!(cx_lim.unwrap().limits[0].percent, 15.5);
 
         let gem = concat!(
-            r#"{"timestamp":"2026-12-07T09:59:56Z","cwd":"C:\\Code\\quotlet","role":"user","content":"Check"}"#, "\n",
+            r#"{"timestamp":"2026-12-07T09:59:56Z","cwd":"C:\\Code\\zhiliang","role":"user","content":"Check"}"#, "\n",
             r#"{"timestamp":"2026-12-07T09:59:58Z","model":"gemini-4-neon-high","usage":{"inputTokens":80,"outputTokens":200,"cacheReadTokens":300}}"#
         );
         let (g_sess, g_msgs, _) = parse_gemini_transcript(gem, "c1", base, false).unwrap();
-        assert_eq!(g_sess.project, "quotlet");
+        assert_eq!(g_sess.project, "zhiliang");
         assert_eq!(g_msgs[0].tokens.output, 200);
     }
 }

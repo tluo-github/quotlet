@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 PANELS_ONLY=false
 if [[ "${1:-}" == "--panels-only" ]]; then PANELS_ONLY=true; fi
 ./build.sh >/dev/null
-BIN=build/Quotlet.app/Contents/MacOS/Quotlet
+BIN=build/Zhiliang.app/Contents/MacOS/Zhiliang
 TMP=$(mktemp -d)
 
 first=1

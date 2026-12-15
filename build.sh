@@ -1,9 +1,9 @@
 #!/bin/bash
 # Usage / 用法:
-#   ./build.sh                   build build/Quotlet.app (this Mac's architecture)
+#   ./build.sh                   build build/Zhiliang.app (this Mac's architecture)
 #   ./build.sh install           build, copy to /Applications and launch
 #   ./build.sh release           build Apple Silicon (arm64) + Intel (x86_64) releases:
-#                                dist/Quotlet-<version>-arm64.{zip,dmg} and -x86_64.{zip,dmg}
+#                                dist/Zhiliang-<version>-arm64.{zip,dmg} and -x86_64.{zip,dmg}
 #   ./build.sh release arm64     build only Apple Silicon release
 #   ./build.sh release x86_64    build only Intel release
 #
@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="Quotlet"
+APP_NAME="Zhiliang"
 APP="build/$APP_NAME.app"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
 NOTARY_PROFILE="${NOTARY_PROFILE:-quotabar-notary}"
@@ -52,7 +52,7 @@ build_app() {   # build_app <dest_app_path> [arch]
     mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
     cp "$bin" "$dest/Contents/MacOS/"
     cp Resources/Info.plist "$dest/Contents/"
-    cp Sources/Quotlet/ProviderAssets/*.png "$dest/Contents/Resources/"
+    cp Sources/Zhiliang/ProviderAssets/*.png "$dest/Contents/Resources/"
     [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$dest/Contents/Resources/"
     # 中文系统里的显示名「知量」（zh-Hans / zh-Hant 的 InfoPlist.strings）
     cp -R Resources/*.lproj "$dest/Contents/Resources/"
@@ -69,7 +69,7 @@ build_app() {   # build_app <dest_app_path> [arch]
 
 notarize() {   # notarize <file>   (retries: the upload sometimes times out on slow networks)
     local log_file
-    log_file=$(mktemp /tmp/quotlet-notary.XXXXXX)
+    log_file=$(mktemp /tmp/zhiliang-notary.XXXXXX)
     for attempt in 1 2 3; do
         echo "Notarizing $1 (attempt $attempt, usually takes a few minutes) ..."
         if xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --timeout 20m 2>&1 | tee "$log_file" \
@@ -104,7 +104,7 @@ package_arch_release() {   # package_arch_release <arch>
     fi
     ditto -c -k --keepParent "$arch_app" "$zip"
 
-    # DMG: Quotlet.app + a shortcut to /Applications, so users drag to install.
+    # DMG: Zhiliang.app + a shortcut to /Applications, so users drag to install.
     local stage
     stage=$(mktemp -d)
     cp -R "$arch_app" "$stage/"

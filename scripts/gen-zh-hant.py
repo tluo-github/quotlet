@@ -10,7 +10,7 @@ README.zh-TW.md 由 README.zh-CN.md 转换生成。
 
 转换用 OpenCC 的 s2twp（简体 → 台湾正体 + 台湾常用词），再套用下面 OVERRIDES 里的产品用语。
 生成以下文件，更新 site/main.js 里的繁体文案和 README.zh-TW.md，这些都不要手改：
-    Sources/Quotlet/ZhHantData.swift
+    Sources/Zhiliang/ZhHantData.swift
 """
 
 import re
@@ -24,7 +24,7 @@ SOURCES = [
     (ROOT / 'Sources', '*.swift'),
 ]
 GENERATED = {'ZhHantData.swift'}
-OUT_SWIFT = [ROOT / 'Sources/Quotlet/ZhHantData.swift']
+OUT_SWIFT = [ROOT / 'Sources/Zhiliang/ZhHantData.swift']
 SITE_JS = ROOT / 'site/main.js'
 README_HANS = ROOT / 'README.zh-CN.md'
 README_HANT = ROOT / 'README.zh-TW.md'
@@ -223,7 +223,7 @@ def main():
         p.write_text(swift, encoding='utf-8')
     update_site(cc)
     update_readme(cc)
-    print(f'{len(runs)} 段中文，{len(lines)} 条对照，已写入 Sources/Quotlet/ZhHantData.swift，并更新 site/main.js 和 README.zh-TW.md')
+    print(f'{len(runs)} 段中文，{len(lines)} 条对照，已写入 Sources/Zhiliang/ZhHantData.swift，并更新 site/main.js 和 README.zh-TW.md')
 
 
 if __name__ == '__main__':

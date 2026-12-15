@@ -1,6 +1,6 @@
-# Quotlet for Windows
+# Zhiliang for Windows
 
-基于 **Tauri v2（Rust + WebView2）** 构建的轻量 Windows 系统托盘客户端，与 macOS 版共享同一套 Quotlet Cloud 账号体系与设计语言：
+基于 **Tauri v2（Rust + WebView2）** 构建的轻量 Windows 系统托盘客户端，与 macOS 版共享同一套 Zhiliang Cloud 账号体系与设计语言：
 
 - **系统托盘磨砂浮窗**（324×780）：点击任务栏托盘图标弹出，失焦自动收起；支持浅色暖白 / 深色烟熏自动跟随系统，以及简/繁/英/日/韩界面。
 - **多账号多设备额度合并**：读取本机 Antigravity（`daemon/hub_*.json` 与 `agy usage --json` 回退）及 Codex 额度，并与云端所有 Mac / Windows 上的 Claude、Codex、Google / Gemini 账号实时合并。
