@@ -584,7 +584,10 @@ struct ProviderGroup: View {
                                 ko: "\(sharedFrom.device_name ?? "Mac")에서 보고한 한도 (\(Fmt.time(sharedFrom.observedAt)) 업데이트)"))
                 }
                 Spacer(minLength: 6)
-                if let session {
+                if let weekly, weekly.isExhausted(now: now) {
+                    WeeklyExhaustedBadge()
+                        .help(weekly.detail ?? weekly.title)
+                } else if let session {
                     Text(session.percentText)
                         .font(.system(size: 18, weight: .semibold).monospacedDigit())
                         .foregroundStyle(heroPercentColor(session: session, weekly: weekly))
@@ -636,7 +639,10 @@ struct ProviderGroup: View {
                                             ko: "\(remoteDev)에서 보고 (\(Fmt.time(account.observedAt)) 업데이트)"))
                             }
                             Spacer(minLength: 4)
-                            if let accSession {
+                            if let accWeekly, accWeekly.isExhausted(now: now) {
+                                WeeklyExhaustedBadge(compact: true)
+                                    .help(accWeekly.detail ?? accWeekly.title)
+                            } else if let accSession {
                                 Text(accSession.percentText)
                                     .font(.system(size: 15, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(heroPercentColor(session: accSession, weekly: accWeekly))
@@ -859,6 +865,13 @@ extension LimitItem {
     }
 
     var shortLabel: String { Self.shortLabel(kind: kind, scope: scope) }
+
+    /// 额度已用完（>= 100% 且尚未过重置时间；无重置时间则直接按百分比判定）。
+    func isExhausted(now: Date) -> Bool {
+        guard percent >= 100 else { return false }
+        if let resetsAt { return resetsAt > now }
+        return true
+    }
 }
 
 private struct QuotaRows: View {
@@ -881,8 +894,13 @@ private struct QuotaRows: View {
                 LimitRow(item: session, now: now, weekly: weekly, estimatedReset: estimatedReset,
                          compactHero: inlineHeroSession, staleNote: staleNote)
             } else if let weekly {
-                WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                if weekly.isExhausted(now: now) {
+                    LimitRow(item: weekly, now: now, weekly: weekly, estimatedReset: estimatedReset,
+                             compactHero: true, staleNote: staleNote)
+                } else {
+                    WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
 
             ForEach(limits.filter { $0.id != session?.id && $0.id != weekly?.id && !hiddenIDs.contains($0.id) }) { item in
@@ -902,6 +920,7 @@ private struct WeeklyQuota: View {
     let now: Date
     var label: String? = nil
     var estimatedReset = false
+    var showCountdown = true
 
     var body: some View {
         let level = Level(percent: item.percent, severity: item.severity)
@@ -911,7 +930,7 @@ private struct WeeklyQuota: View {
             Text(item.percentText)
                 .fontWeight(level == .normal ? .medium : .semibold).monospacedDigit()
                 .foregroundStyle(level == .normal ? Theme.text : level.color)
-            if let r = item.resetsAt, r > now {
+            if showCountdown, let r = item.resetsAt, r > now {
                 Text("· \(Fmt.duration(r.timeIntervalSince(now)))")
                     .foregroundStyle(Theme.text2)
                     .monospacedDigit()
@@ -921,6 +940,30 @@ private struct WeeklyQuota: View {
         .lineLimit(1)
         .accessibilityElement(children: .combine)
         .help([item.detail ?? item.title, reset].compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+/// 周额度已用完时的醒目红色胶囊，替代容易误导的 5h 0% 数字。
+private struct WeeklyExhaustedBadge: View {
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: "nosign")
+                .font(.system(size: compact ? 9.5 : 10, weight: .bold))
+            Text(L("本周已用完", "Weekly limit", ja: "今週上限", ko: "주간 소진"))
+                .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .foregroundStyle(Theme.critical)
+        .padding(.horizontal, compact ? 6.5 : 7.5)
+        .padding(.vertical, compact ? 2 : 2.5)
+        .background(
+            Capsule()
+                .fill(Theme.critical.opacity(0.13))
+                .overlay(Capsule().strokeBorder(Theme.critical.opacity(0.28), lineWidth: 0.6))
+        )
     }
 }
 
@@ -944,6 +987,9 @@ struct LimitRow: View {
 
     private var level: Level { Level(percent: item.percent, severity: item.severity) }
 
+    /// 周额度 100% 时整体已不可用：整条切为满格绯红，底部改报周重置倒计时，避免 5h 的 0% 空条和蓝色倒计时误导。
+    private var weeklyExhausted: Bool { weekly?.isExhausted(now: now) == true }
+
     private var elapsed: Double? {
         guard let reset = item.resetsAt, let window = item.windowLength else { return nil }
         return min(1, max(0, 1 - reset.timeIntervalSince(now) / window))
@@ -951,15 +997,25 @@ struct LimitRow: View {
 
     var body: some View {
         let rowHelp = item.detail.map { "\(item.title)\n\($0)" } ?? item.title
-        let barHelp = elapsed.map { value in
-            let percent = Int((value * 100).rounded())
-            return L("竖线：时间已过 \(percent)%", "Marker: \(percent)% of window elapsed",
-                     ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
-        } ?? rowHelp
+        let barHelp: String = {
+            if weeklyExhausted, let weekly {
+                return [weekly.detail ?? weekly.title,
+                        weekly.resetsAt.map { quotaResetLabel($0, now: now, estimated: estimatedReset) }]
+                    .compactMap { $0 }.joined(separator: "\n")
+            }
+            return elapsed.map { value in
+                let percent = Int((value * 100).rounded())
+                return L("竖线：时间已过 \(percent)%", "Marker: \(percent)% of window elapsed",
+                         ja: "縦線：経過 \(percent)%", ko: "세로선: \(percent)% 경과")
+            } ?? rowHelp
+        }()
 
         VStack(alignment: .leading, spacing: 5.5) {
             if compactHero {
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 5, segmented: true)
+                UsageBar(fraction: weeklyExhausted ? 1 : item.percent / 100,
+                         marker: weeklyExhausted ? nil : elapsed,
+                         color: weeklyExhausted ? Theme.critical : level.barColor,
+                         height: 5, segmented: true)
                     .help(barHelp)
             } else {
                 HStack(spacing: 6) {
@@ -970,39 +1026,64 @@ struct LimitRow: View {
                         .foregroundStyle(item.percent == 0 ? Theme.text2 : level.valueColor)
                 }
                 .help(rowHelp)
-                UsageBar(fraction: item.percent / 100, marker: elapsed, color: level.barColor, height: 4.5, segmented: true)
+                UsageBar(fraction: weeklyExhausted ? 1 : item.percent / 100,
+                         marker: weeklyExhausted ? nil : elapsed,
+                         color: weeklyExhausted ? Theme.critical : level.barColor,
+                         height: 4.5, segmented: true)
                     .help(barHelp)
             }
 
             if item.resetsAt != nil || weekly != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let reset = item.resetsAt {
-                        if let parts = Fmt.countdownParts(to: reset, now: now) {
+                    if weeklyExhausted, let weekly {
+                        if let reset = weekly.resetsAt, let parts = Fmt.countdownParts(to: reset, now: now) {
                             (
                                 Text(parts.prefix).font(.system(size: 11)).foregroundColor(Theme.text2)
-                                + Text(parts.duration).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(Theme.time)
+                                + Text(parts.duration).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(Theme.critical)
                                 + Text(parts.suffix).font(.system(size: 11)).foregroundColor(Theme.text2)
-                                + Text(" · \(Fmt.time(reset))").font(.system(size: 10.5).monospacedDigit()).foregroundColor(Theme.text2)
+                                + Text(" · \(Fmt.resetMoment(reset, now: now))").font(.system(size: 10.5).monospacedDigit()).foregroundColor(Theme.text2)
                             )
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .help(quotaResetLabel(reset, now: now, estimated: estimatedReset))
+                        } else if let staleNote {
+                            Text(L("更新于 \(staleNote)", "Updated \(staleNote)", ja: "\(staleNote) 更新", ko: "\(staleNote) 업데이트"))
+                                .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
                         } else {
-                            let expired = L("已到重置时间", "Reset due", ja: "リセット時刻", ko: "재설정 시간")
-                            Text(staleNote.map { "\(expired) · \($0)" } ?? Fmt.countdown(to: reset, now: now))
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.text2)
-                                .lineLimit(1)
-                                .help(staleNote.map { L("上次更新 \($0)", "Updated \($0)", ja: "前回更新 \($0)", ko: "마지막 업데이트 \($0)") } ?? rowHelp)
+                            Text(L("等待本周重置", "Waiting for weekly reset", ja: "今週のリセット待ち", ko: "주간 재설정 대기"))
+                                .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
                         }
-                    } else if let staleNote {
-                        Text(L("更新于 \(staleNote)", "Updated \(staleNote)", ja: "\(staleNote) 更新", ko: "\(staleNote) 업데이트"))
-                            .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                        Spacer(minLength: 4)
+                        WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset, showCountdown: false)
                     } else {
-                        Text(label ?? item.shortLabel)
-                            .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                        if let reset = item.resetsAt {
+                            if let parts = Fmt.countdownParts(to: reset, now: now) {
+                                (
+                                    Text(parts.prefix).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                    + Text(parts.duration).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(Theme.time)
+                                    + Text(parts.suffix).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                    + Text(" · \(Fmt.time(reset))").font(.system(size: 10.5).monospacedDigit()).foregroundColor(Theme.text2)
+                                )
+                                .lineLimit(1)
+                                .help(quotaResetLabel(reset, now: now, estimated: estimatedReset))
+                            } else {
+                                let expired = L("已到重置时间", "Reset due", ja: "リセット時刻", ko: "재설정 시간")
+                                Text(staleNote.map { "\(expired) · \($0)" } ?? Fmt.countdown(to: reset, now: now))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.text2)
+                                    .lineLimit(1)
+                                    .help(staleNote.map { L("上次更新 \($0)", "Updated \($0)", ja: "前回更新 \($0)", ko: "마지막 업데이트 \($0)") } ?? rowHelp)
+                            }
+                        } else if let staleNote {
+                            Text(L("更新于 \(staleNote)", "Updated \(staleNote)", ja: "\(staleNote) 更新", ko: "\(staleNote) 업데이트"))
+                                .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                        } else {
+                            Text(label ?? item.shortLabel)
+                                .font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if let weekly { WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset) }
                     }
-                    Spacer(minLength: 4)
-                    if let weekly { WeeklyQuota(item: weekly, now: now, estimatedReset: estimatedReset) }
                 }
             }
         }

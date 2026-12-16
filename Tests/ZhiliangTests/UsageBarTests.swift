@@ -21,4 +21,20 @@ final class UsageBarTests: XCTestCase {
             XCTAssertEqual(UsageBar.filledSegmentCount(for: percent / 100), expected, "用量 \(percent)%")
         }
     }
+
+    func testLimitItemIsExhausted() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let future = now.addingTimeInterval(3600)
+        let past = now.addingTimeInterval(-60)
+
+        func makeItem(percent: Double, resetsAt: Date?) -> LimitItem {
+            LimitItem(id: "w", kind: "weekly_all", title: "本周", percent: percent, severity: nil, resetsAt: resetsAt)
+        }
+
+        XCTAssertFalse(makeItem(percent: 99.9, resetsAt: future).isExhausted(now: now))
+        XCTAssertTrue(makeItem(percent: 100, resetsAt: future).isExhausted(now: now))
+        XCTAssertTrue(makeItem(percent: 105, resetsAt: future).isExhausted(now: now))
+        XCTAssertTrue(makeItem(percent: 100, resetsAt: nil).isExhausted(now: now))
+        XCTAssertFalse(makeItem(percent: 100, resetsAt: past).isExhausted(now: now))
+    }
 }
