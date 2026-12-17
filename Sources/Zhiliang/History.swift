@@ -83,7 +83,7 @@ enum HistoryRange: String, CaseIterable, Identifiable {
 }
 
 enum SourceFilter: String, CaseIterable, Identifiable {
-    case all, claude, codex, gemini
+    case all, claude, codex, gemini, opencode
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -91,6 +91,7 @@ enum SourceFilter: String, CaseIterable, Identifiable {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .opencode: return "OpenCode"
         }
     }
     func includes(_ s: Source) -> Bool { self == .all || s.rawValue == rawValue }
@@ -117,15 +118,17 @@ struct HistoryBucket: Identifiable {
     var claude = UsageStats()
     var codex = UsageStats()
     var gemini = UsageStats()
+    var opencode = UsageStats()
     var total: UsageStats {
         var t = claude
         t.tokens += codex.tokens
         t.tokens += gemini.tokens
-        t.requests += codex.requests + gemini.requests
-        t.cost += codex.cost + gemini.cost
-        t.unpricedRequests += codex.unpricedRequests + gemini.unpricedRequests
-        t.timedOutput += codex.timedOutput + gemini.timedOutput
-        t.timedSeconds += codex.timedSeconds + gemini.timedSeconds
+        t.tokens += opencode.tokens
+        t.requests += codex.requests + gemini.requests + opencode.requests
+        t.cost += codex.cost + gemini.cost + opencode.cost
+        t.unpricedRequests += codex.unpricedRequests + gemini.unpricedRequests + opencode.unpricedRequests
+        t.timedOutput += codex.timedOutput + gemini.timedOutput + opencode.timedOutput
+        t.timedSeconds += codex.timedSeconds + gemini.timedSeconds + opencode.timedSeconds
         return t
     }
 }
@@ -221,6 +224,8 @@ struct HistoryData {
                     buckets[k]?.codex.add(m)
                 } else if m.source == .gemini {
                     buckets[k]?.gemini.add(m)
+                } else if m.source == .opencode {
+                    buckets[k]?.opencode.add(m)
                 }
                 total.add(m)
                 addProject(m.project, k, m.source, m.tokens)
@@ -247,6 +252,8 @@ struct HistoryData {
                     buckets[k]?.codex.add(row: r)
                 } else if r.source == Source.gemini.rawValue {
                     buckets[k]?.gemini.add(row: r)
+                } else if r.source == Source.opencode.rawValue {
+                    buckets[k]?.opencode.add(row: r)
                 }
                 total.add(row: r)
                 if let provider = Source(rawValue: r.source) { addProject(r.project, k, provider, r.tokens) }
@@ -584,12 +591,19 @@ private struct UsageChartCard: View {
     }
 
     var body: some View {
+        let hasOpenCode = data.buckets.contains { value($0.opencode) > 0 }
         let points = data.buckets.flatMap { b -> [Point] in
-            [Point(id: "c\(b.start.timeIntervalSince1970)", start: b.start, source: "Claude Code", value: value(b.claude)),
-             Point(id: "x\(b.start.timeIntervalSince1970)", start: b.start, source: "Codex", value: value(b.codex)),
-             Point(id: "g\(b.start.timeIntervalSince1970)", start: b.start, source: "Gemini", value: value(b.gemini))]
+            var pts = [
+                Point(id: "c\(b.start.timeIntervalSince1970)", start: b.start, source: "Claude Code", value: value(b.claude)),
+                Point(id: "x\(b.start.timeIntervalSince1970)", start: b.start, source: "Codex", value: value(b.codex)),
+                Point(id: "g\(b.start.timeIntervalSince1970)", start: b.start, source: "Gemini", value: value(b.gemini))
+            ]
+            if hasOpenCode {
+                pts.append(Point(id: "o\(b.start.timeIntervalSince1970)", start: b.start, source: "OpenCode", value: value(b.opencode)))
+            }
+            return pts
         }
-        let stacked = data.buckets.map { value($0.claude) + value($0.codex) + value($0.gemini) }
+        let stacked = data.buckets.map { value($0.claude) + value($0.codex) + value($0.gemini) + value($0.opencode) }
         let yMax = niceMax(stacked.max() ?? 0)
         let speeds = data.buckets.map { $0.total.avgSpeed }
         let speedMax = niceMax((speeds.compactMap { $0 }.max() ?? 0) * 1.1, minimum: 50)
@@ -607,6 +621,7 @@ private struct UsageChartCard: View {
                     legend("Claude Code", Theme.data)
                     legend("Codex", Theme.codex)
                     legend("Gemini", Theme.gemini)
+                    if hasOpenCode { legend("OpenCode", Theme.opencode) }
                     Spacer()
                     HStack(spacing: 6) {
                         Rectangle().fill(Color.primary).frame(width: 16, height: 2)
@@ -632,7 +647,7 @@ private struct UsageChartCard: View {
                         }
                     }
                 }
-                .chartForegroundStyleScale(["Claude Code": Theme.data, "Codex": Theme.codex, "Gemini": Theme.gemini])
+                .chartForegroundStyleScale(["Claude Code": Theme.data, "Codex": Theme.codex, "Gemini": Theme.gemini, "OpenCode": Theme.opencode])
                 .chartLegend(.hidden)
                 .chartYScale(domain: 0...yMax)
                 .chartYAxis {
@@ -1321,7 +1336,7 @@ private struct BreakdownCard: View {
                     ForEach(data.models, id: \.name) { m in
                         BarRow(name: m.name, value: Fmt.tokens(m.output) + (m.speed.map { " · \(Fmt.speed($0)) tok/s" } ?? ""),
                                fraction: Double(m.output) / Double(max(1, top)),
-                               color: m.source == Source.codex.rawValue ? Theme.codex : m.source == Source.gemini.rawValue ? Theme.gemini : Theme.data, valueWidth: 120)
+                               color: m.source == Source.codex.rawValue ? Theme.codex : m.source == Source.gemini.rawValue ? Theme.gemini : m.source == Source.opencode.rawValue ? Theme.opencode : Theme.data, valueWidth: 120)
                     }
                 }
             }
@@ -1482,7 +1497,7 @@ private struct SessionTableRow: View {
             Text(s.project).lineLimit(1).truncationMode(.middle)
                 .frame(width: c.project, alignment: .leading).help(projectHelp)
             HStack(spacing: 5) {
-                Circle().fill(s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : Theme.data).frame(width: 7, height: 7)
+                Circle().fill(s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : s.source == .opencode ? Theme.opencode : Theme.data).frame(width: 7, height: 7)
                 Text(s.sourceLabel).lineLimit(1)
             }
             .frame(width: c.source, alignment: .leading)
@@ -1490,7 +1505,7 @@ private struct SessionTableRow: View {
             Text(Fmt.sessionTime(s.start, now: now)).lineLimit(1).frame(width: c.start, alignment: .leading)
             Text(Fmt.compactDuration(s.end.timeIntervalSince(s.start))).lineLimit(1).frame(width: c.duration, alignment: .leading)
             UsageBar(fraction: Double(s.tokens.total) / Double(max(1, top)), marker: nil,
-                     color: s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : Theme.data, height: 4)
+                     color: s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : s.source == .opencode ? Theme.opencode : Theme.data, height: 4)
                 .frame(width: c.progress)
                 .help(L("相对当前列表中最大会话的总 token 用量", "Total tokens relative to the largest session in this list", ja: "この一覧の最大セッションに対する合計トークン", ko: "현재 목록의 최대 세션 대비 총 토큰 사용량"))
             tokenCell(s.tokens.input, width: c.input)
@@ -1545,6 +1560,8 @@ extension View {
         case .claude: cmd = "claude --resume \(rawID(s))"
         case .gemini:
             cmd = s.isAntigravityCLI ? "agy --conversation \(rawID(s))" : "open -a Antigravity"
+        case .opencode:
+            cmd = "opencode -s \(rawID(s))"
         }
         return s.cwd.map { "cd '" + $0.replacingOccurrences(of: "'", with: "'\\''") + "' && " + cmd } ?? cmd
     }

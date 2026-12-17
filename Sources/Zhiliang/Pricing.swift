@@ -148,7 +148,7 @@ enum AIVendor: String, CaseIterable, Identifiable, Hashable {
             return .google
         }
         switch source {
-        case .codex: return .openai
+        case .codex, .opencode: return .openai
         case .gemini: return .google
         case .claude, .none: return .anthropic
         }

@@ -49,6 +49,10 @@ struct DeviceCapabilities: Codable, Equatable {
         case .claude: return claude
         case .codex: return codex
         case .gemini: return gemini
+        case .opencode:
+            return ProviderCapability(available: false, cliPath: nil, version: nil,
+                                      supportsNew: false, supportsResume: false, supportsFork: false,
+                                      supportsHooks: false, note: "仅支持用量统计")
         }
     }
 

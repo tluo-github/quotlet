@@ -335,7 +335,7 @@ final class Store: ObservableObject {
     private var isFetchingGeminiQuota = false
     private var pendingGeminiQuotaRefresh = false
     private var pendingGeminiQuotaForce = false
-    private var rawLocal: LocalSnapshot?
+    private(set) var rawLocal: LocalSnapshot?
     /// 本机日志读最近多少天（会话列表、今天、按小时的图用；更早的历史看 HistoryStore 的每日汇总）
     static let scanDays = 31
 
@@ -489,6 +489,7 @@ final class Store: ObservableObject {
         Notifier.shared.setup { [weak self] in self?.evaluateNotifications() }
         _ = HookManager.shared
         _ = RemoteCommandManager.shared
+        LocalAPIServer.shared.start(store: self)
         refreshAll()
         // 开发用：-openHistory YES 启动后直接打开用量历史窗口（截图检查用）
         if UserDefaults.standard.bool(forKey: "openHistory") {
@@ -511,7 +512,7 @@ final class Store: ObservableObject {
             CodexLogs.home.appendingPathComponent("archived_sessions"),
             CodexLogs.home.appendingPathComponent("session_index.jsonl"),
             CodexLogs.home.appendingPathComponent("external_agent_session_imports.json"),
-        ] + GeminiLogs.watchedPaths) { [weak self] in self?.refreshLocal() }
+        ] + GeminiLogs.watchedPaths + OpenCodeLogs.watchedPaths) { [weak self] in self?.refreshLocal() }
         if !Showcase.enabled && !Demo.enabled {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { LegacyApp.check() }
         }
@@ -552,6 +553,8 @@ final class Store: ObservableObject {
         case .gemini:
             let limits = geminiLimits(now: Date())
             return (limits.first { $0.kind == "session" }, limits.first { $0.kind == "weekly_all" } ?? limits.first)
+        case .opencode:
+            return (nil, nil)
         }
     }
 

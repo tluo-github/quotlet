@@ -111,6 +111,9 @@ enum ProviderCommandBuilder {
             case .fork:
                 throw ProviderRunnerError.unsupportedMode("Antigravity CLI (agy) 暂不支持分支续聊")
             }
+
+        case .opencode:
+            throw ProviderRunnerError.unsupportedMode("OpenCode 暂不支持远程执行")
         }
     }
 }
@@ -170,6 +173,8 @@ final class ProviderStreamParser {
             return parseCodex(type: type, obj: obj)
         case .gemini:
             return parseGemini(type: type, obj: obj)
+        case .opencode:
+            return nil
         }
     }
 

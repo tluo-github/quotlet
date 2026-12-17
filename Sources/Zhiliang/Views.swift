@@ -529,6 +529,7 @@ struct ProviderGroup: View {
         case .claude: return 0.90
         case .codex: return 1.10
         case .gemini: return 1.10
+        case .opencode: return 1.00
         }
     }
 
@@ -687,7 +688,7 @@ struct ProviderGroup: View {
             Image(nsImage: image).resizable().scaledToFit().scaleEffect(iconScale)
         } else {
             Image(systemName: source == .claude ? "sun.max.fill" : source == .gemini ? "sparkles" : "terminal.fill")
-                .foregroundStyle(source == .claude ? Theme.data : source == .gemini ? Theme.gemini : Theme.codex)
+                .foregroundStyle(source == .claude ? Theme.data : source == .gemini ? Theme.gemini : source == .opencode ? Theme.opencode : Theme.codex)
         }
     }
 }
@@ -704,6 +705,7 @@ struct TodayBlock: View {
         if local.hasCodex { s.append("Codex") }
         if local.hasAntigravityCLI { s.append("Antigravity CLI") }
         if local.geminiLimits != nil || local.sessions.contains(where: { $0.source == .gemini && !$0.isAntigravityCLI }) { s.append("Gemini") }
+        if local.hasOpenCode { s.append("OpenCode") }
         return s.isEmpty ? "Claude Code" : s.joined(separator: " + ")
     }
 

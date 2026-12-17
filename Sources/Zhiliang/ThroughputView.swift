@@ -195,6 +195,7 @@ struct ThroughputView: View {
         case .claude: return Theme.data
         case .codex: return Theme.codex
         case .gemini: return Theme.gemini
+        case .opencode: return Theme.opencode
         }
     }
 

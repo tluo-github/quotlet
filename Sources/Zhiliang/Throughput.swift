@@ -62,6 +62,7 @@ struct Throughput {
             case .claude: return snapshot.hasClaude
             case .codex: return snapshot.hasCodex
             case .gemini: return snapshot.hasGemini
+            case .opencode: return snapshot.hasOpenCode
             }
         }).union(snapshot.liveActivities.map(\.source))
         for r in remote where r.isLive(at: now) {
@@ -100,7 +101,9 @@ struct Throughput {
         let latest = intervals.filter { (0..<5).contains(now.timeIntervalSince($0.end)) }.max { $0.end < $1.end }
         let displayTime = localGenerating > 0 ? now : (latest?.end ?? now)
         let activeRemote = liveRemote
-        return Source.allCases.map { source in
+        var visibleSources: [Source] = [.claude, .codex, .gemini]
+        if detectedSources.contains(.opencode) { visibleSources.append(.opencode) }
+        return visibleSources.map { source in
             let running = activities.filter { $0.source == source && $0.phase == .generating }
             let measured = intervals.filter { $0.source == source && $0.start < displayTime && $0.end >= displayTime }
             let remoteSpeed = activeRemote.reduce(0) { $0 + $1.sourceSpeed(source) }

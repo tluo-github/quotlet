@@ -48,12 +48,13 @@ enum Theme {
     static let divider = Color.dynamic(light: 0x000000, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.13) // 较明显分割线
     static let marker = Color.dynamic(light: 0x000000, lightAlpha: 0.34, dark: 0xFFFFFF, darkAlpha: 0.42)  // 时间进度刻度
 
-    // 数据色：Claude 珊瑚橙、Codex 蓝、Gemini 紫，用于图表与来源标识。
+    // 数据色：Claude 珊瑚橙、Codex 蓝、Gemini 紫、OpenCode 青绿，用于图表与来源标识。
     static let data = Color.dynamic(light: 0xC8643F, dark: 0xDD7A58)
     /// 吞吐速度仪表与曲线用低饱和钢青灰，克制且具仪表感，不抢告警色。
     static let throughput = Color.dynamic(light: 0x3E6385, dark: 0x7BAED6)
     static let codex = Color.dynamic(light: 0x3D6FD9, dark: 0x7FA6F5)
     static let gemini = Color.dynamic(light: 0x6E45E2, dark: 0x9D7BFA)
+    static let opencode = Color.dynamic(light: 0x1E8E7E, dark: 0x45BFA9)
     static let dataStrong = Color.dynamic(light: 0x9A4426, dark: 0xF4A588)  // 选中 / 悬停的那根柱子
 
     // 状态色：只在需要提醒时点亮（活跃绿点 / 偏高琥珀 / 接近上限绯红）。

@@ -20,13 +20,14 @@ struct TokenCount {
 
 /// 用量来自哪个工具
 enum Source: String, CaseIterable, Identifiable {
-    case claude, codex, gemini
+    case claude, codex, gemini, opencode
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .opencode: return "OpenCode"
         }
     }
 }
@@ -125,6 +126,7 @@ struct LocalSnapshot {
         antigravityCLIPath != nil || sessions.contains { $0.source == .gemini && $0.isAntigravityCLI }
     }
     var hasGemini: Bool { hasAntigravityCLI || geminiLimits != nil || sessions.contains { $0.source == .gemini } || messages.contains { $0.source == .gemini } }
+    var hasOpenCode: Bool { sessions.contains { $0.source == .opencode } || messages.contains { $0.source == .opencode } }
 
     func tokens(since: Date) -> (tokens: TokenCount, requests: Int) {
         var t = TokenCount(), n = 0
@@ -219,13 +221,15 @@ actor SessionScanner {
 
     private var codexCache: [String: (mtime: Date, size: Int, stats: CodexFile)] = [:]
     private var geminiCache: [String: (mtime: Date, size: Int, stats: GeminiFile)] = [:]
+    private var openCodeCache: (signature: OpenCodeLogs.FileSignature, days: Int, result: OpenCodeLogs.ScanResult)?
 
     func scan(days: Int = 31) -> LocalSnapshot {
         let claude = scanClaude(days: days)
         let codex = scanCodex(days: days)
         let gemini = scanGemini(days: days)
-        var sessions = claude.sessions + codex.sessions + gemini.sessions
-        var messages = claude.messages + codex.messages + gemini.messages
+        let opencode = scanOpenCode(days: days)
+        var sessions = claude.sessions + codex.sessions + gemini.sessions + opencode.sessions
+        var messages = claude.messages + codex.messages + gemini.messages + opencode.messages
         sessions.sort { $0.end > $1.end }
         messages.sort { $0.ts < $1.ts }
         let quota = GeminiAPI.cachedQuota()
@@ -235,6 +239,19 @@ actor SessionScanner {
                              liveActivities: claude.liveActivities + codex.activities + gemini.activities,
                              geminiLatestIDEActivity: gemini.latestIDEActivity,
                              geminiLatestCLIActivity: gemini.latestCLIActivity)
+    }
+
+    private func scanOpenCode(days: Int) -> OpenCodeLogs.ScanResult {
+        guard let sig = OpenCodeLogs.signature() else {
+            openCodeCache = nil
+            return OpenCodeLogs.ScanResult()
+        }
+        if let cached = openCodeCache, cached.signature == sig, cached.days == days {
+            return cached.result
+        }
+        let result = OpenCodeLogs.scan(days: days)
+        openCodeCache = (sig, days, result)
+        return result
     }
 
     private func scanGemini(days: Int) -> (sessions: [SessionSummary], messages: [MessageUsage], activities: [LiveActivity], latestIDEActivity: Date?, latestCLIActivity: Date?) {

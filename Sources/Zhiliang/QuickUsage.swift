@@ -118,7 +118,7 @@ private struct SessionRow: View {
                         .font(Theme.caption).monospacedDigit()
                 }
                 UsageBar(fraction: Double(s.tokens.total) / Double(max(1, maxTokens)), marker: nil,
-                         color: s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : Theme.data, height: 2)
+                         color: s.source == .codex ? Theme.codex : s.source == .gemini ? Theme.gemini : s.source == .opencode ? Theme.opencode : Theme.data, height: 2)
                     .padding(.top, 2)
             }
         }
@@ -299,7 +299,7 @@ struct StatsTab: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(notableModels) { m in
                         let pct = Double(m.tokens.total) / Double(max(1, total)) * 100
-                        let barColor: Color = m.source == .codex ? Theme.codex : m.source == .gemini ? Theme.gemini : Theme.data
+                        let barColor: Color = m.source == .codex ? Theme.codex : m.source == .gemini ? Theme.gemini : m.source == .opencode ? Theme.opencode : Theme.data
                         ShareRow(name: Fmt.modelName(m.model),
                                  value: Fmt.tokens(m.tokens.total),
                                  secondaryValue: String(format: "%.0f%%", pct),
@@ -363,7 +363,7 @@ struct StatsTab: View {
 
     private static func sourceSegments(_ bySource: [Source: Int], scale: Int) -> [(color: Color, fraction: Double)] {
         let denom = Double(max(1, scale))
-        let order: [(Source, Color)] = [(.claude, Theme.data), (.codex, Theme.codex), (.gemini, Theme.gemini)]
+        let order: [(Source, Color)] = [(.claude, Theme.data), (.codex, Theme.codex), (.gemini, Theme.gemini), (.opencode, Theme.opencode)]
         return order.compactMap { src, color in
             guard let v = bySource[src], v > 0 else { return nil }
             return (color, Double(v) / denom)
