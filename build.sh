@@ -72,7 +72,7 @@ notarize() {   # notarize <file>   (retries: the upload sometimes times out on s
     log_file=$(mktemp /tmp/zhiliang-notary.XXXXXX)
     for attempt in 1 2 3; do
         echo "Notarizing $1 (attempt $attempt, usually takes a few minutes) ..."
-        if xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --timeout 20m 2>&1 | tee "$log_file" \
+        if xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --no-s3-acceleration --wait --timeout 20m 2>&1 | tee "$log_file" \
             && grep -q "status: Accepted" "$log_file"; then
             rm -f "$log_file"
             return 0
