@@ -9,7 +9,7 @@ struct Advice {
     static func make(claude: [LimitItem], codex: [LimitItem], gemini: [LimitItem] = [], now: Date,
                      threshold: Double = Notifier.lowThreshold) -> Advice? {
         func primary(_ items: [LimitItem]) -> [LimitItem] {
-            items.filter { $0.kind == "session" || $0.kind == "weekly_all" }
+            items.filter { $0.isPrimaryWindow || $0.kind == "weekly_all" }
         }
         func tight(_ items: [LimitItem]) -> LimitItem? {
             items.first { $0.percent >= threshold && ($0.resetsAt.map { $0 > now } ?? false) }
@@ -17,14 +17,18 @@ struct Advice {
         func roomy(_ items: [LimitItem], requireSession: Bool = true) -> Bool {
             let core = primary(items)
             guard core.contains(where: { $0.kind == "weekly_all" }) else { return false }
-            if requireSession, !core.contains(where: { $0.kind == "session" }) { return false }
+            if requireSession, !core.contains(where: { $0.isPrimaryWindow }) { return false }
             return core.allSatisfy { $0.percent < 70 && ($0.resetsAt.map { $0 > now } ?? false) }
         }
         func left(_ items: [LimitItem]) -> String {
-            if let five = items.first(where: { $0.kind == "session" }) {
-                let percent = Fmt.percent(max(0, 100 - five.percent))
-                return L("5 小时还剩 \(percent)", "\(percent) left in 5h",
-                         ja: "5 時間枠の残り \(percent)", ko: "5시간 \(percent) 남음")
+            if let first = items.first(where: { $0.isPrimaryWindow }) {
+                let percent = Fmt.percent(max(0, 100 - first.percent))
+                if first.kind == "session" {
+                    return L("5 小时还剩 \(percent)", "\(percent) left in 5h",
+                             ja: "5 時間枠の残り \(percent)", ko: "5시간 \(percent) 남음")
+                }
+                return L("\(first.shortLabel)还剩 \(percent)", "\(percent) left in \(first.shortLabel)",
+                         ja: "\(first.shortLabel)枠の残り \(percent)", ko: "\(first.shortLabel) \(percent) 남음")
             }
             let week = items.first(where: { $0.kind == "weekly_all" })!
             let percent = Fmt.percent(max(0, 100 - week.percent))

@@ -549,10 +549,10 @@ final class Store: ObservableObject {
             return (displayed?.session, displayed?.weekly)
         case .codex:
             let limits = codexLimits(now: Date())
-            return (limits.first { $0.kind == "session" }, limits.first { $0.kind == "weekly_all" })
+            return (LimitItem.primary(in: limits), limits.first { $0.kind == "weekly_all" })
         case .gemini:
             let limits = geminiLimits(now: Date())
-            return (limits.first { $0.kind == "session" }, limits.first { $0.kind == "weekly_all" } ?? limits.first)
+            return (LimitItem.primary(in: limits), limits.first { $0.kind == "weekly_all" } ?? limits.first)
         case .opencode:
             return (nil, nil)
         }
@@ -577,6 +577,10 @@ final class Store: ObservableObject {
         let session = limits.session?.percentText ?? "—"
         let weekly = limits.weekly?.percentText ?? "—"
         if menuBarStyle == "compact" { return "\(session) \(weekly)" }
+        if limits.session?.kind.hasPrefix("daily") == true {
+            return L("今日 \(session) 周 \(weekly)", "Daily \(session) Wk \(weekly)",
+                     ja: "本日 \(session) 週 \(weekly)", ko: "일간 \(session) 주 \(weekly)")
+        }
         return L("5h \(session) 周 \(weekly)", "5h \(session) Wk \(weekly)",
                  ja: "5h \(session) 週 \(weekly)", ko: "5h \(session) 주 \(weekly)")
     }

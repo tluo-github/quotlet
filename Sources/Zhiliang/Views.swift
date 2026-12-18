@@ -539,7 +539,7 @@ struct ProviderGroup: View {
 
     private var heroSession: LimitItem? {
         guard accounts.count <= 1 else { return nil }
-        return primaryLimits.first { $0.kind == "session" }
+        return LimitItem.primary(in: primaryLimits)
     }
 
     private var heroWeekly: LimitItem? {
@@ -614,7 +614,7 @@ struct ProviderGroup: View {
             } else {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                     if index > 0 { Hairline() }
-                    let accSession = account.limits.first { $0.kind == "session" }
+                    let accSession = LimitItem.primary(in: account.limits)
                     let accWeekly = account.limits.first { $0.kind == "weekly_all" }
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -844,6 +844,7 @@ extension LimitItem {
         if kind.hasPrefix("session") { return 5 * 3600 }
         if kind.hasPrefix("daily") { return 86400 }
         if kind.hasPrefix("weekly") { return 7 * 86400 }
+        if let minutes = windowMinutes, minutes > 0 { return TimeInterval(minutes * 60) }
         return nil
     }
 
@@ -862,7 +863,19 @@ extension LimitItem {
         case "weekly_scoped":
             let s = scope ?? L("指定", "Scoped", ja: "対象", ko: "지정")
             return L("\(s) 周", "\(s) wk", ja: "\(s) 週", ko: "\(s) 주간")
-        default: return scope ?? kind
+        default:
+            if kind.hasPrefix("window_"), let minutes = Int(kind.dropFirst("window_".count)), minutes > 0 {
+                if minutes % 1440 == 0 {
+                    let n = minutes / 1440
+                    return L("\(n) 天", "\(n)d", ja: "\(n) 日", ko: "\(n)일")
+                }
+                if minutes % 60 == 0 {
+                    let n = minutes / 60
+                    return L("\(n) 小时", "\(n)h", ja: "\(n) 時間", ko: "\(n)시간")
+                }
+                return L("\(minutes) 分钟", "\(minutes) min", ja: "\(minutes) 分", ko: "\(minutes)분")
+            }
+            return scope ?? kind
         }
     }
 
@@ -885,7 +898,7 @@ private struct QuotaRows: View {
     var staleNote: String? = nil
 
     var body: some View {
-        let session = limits.first { $0.kind == "session" }
+        let session = LimitItem.primary(in: limits)
         let weekly = limits.first { $0.kind == "weekly_all" }
         // Google 账号下不展示第三方 Claude / GPT 限额进度
         let hiddenIDs = groupGeminiLimits

@@ -105,6 +105,42 @@ final class ClixTests: XCTestCase {
         XCTAssertNil(Clix.parseCodex(from: Data("hello".utf8)))
     }
 
+    func testParsesCodexFreePlanDailyWindow() throws {
+        let resetPrimary: TimeInterval = 1_796_799_204
+        let resetSecondary: TimeInterval = 1_796_957_877
+        let usage: [String: Any] = [
+            "plan_type": "free",
+            "rate_limit": [
+                "primary_window": [
+                    "used_percent": 0,
+                    "limit_window_seconds": 86_400,
+                    "reset_at": resetPrimary
+                ],
+                "secondary_window": [
+                    "used_percent": 0,
+                    "limit_window_seconds": 604_800,
+                    "reset_at": resetSecondary
+                ]
+            ]
+        ]
+        let root: [String: Any] = [
+            "clix_version": 1,
+            "codex": ["accounts": [
+                ["profile": "default", "email": "free@example.com", "plan": "free",
+                 "observed_at": "2026-12-18T01:46:00Z", "usage": usage, "error": NSNull()]
+            ]]
+        ]
+        let accounts = try XCTUnwrap(Clix.parseCodex(from: JSONSerialization.data(withJSONObject: root)))
+        let beforeReset = Date(timeIntervalSince1970: resetPrimary - 60)
+        let items = accounts[0].limits(now: beforeReset)
+        XCTAssertEqual(accounts[0].codexLimits?.planTitle, "Free")
+        XCTAssertEqual(items.map(\.kind), ["daily_all", "weekly_all"])
+        XCTAssertEqual(items.map(\.percent), [0, 0])
+        XCTAssertEqual(items.first?.shortLabel, "今日")
+        XCTAssertEqual(items.first?.windowLength, 86_400)
+        XCTAssertEqual(items.first?.title, "Codex · 今日")
+    }
+
     func testHidesCodexProfilesOfTheSameAccount() {
         func account(_ profile: String, _ email: String?) -> Clix.CodexAccount {
             Clix.CodexAccount(profile: profile, email: email, plan: "plus", observedAt: nil, codexLimits: nil, error: nil)

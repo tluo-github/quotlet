@@ -36,16 +36,39 @@ struct CodexLimits: Equatable {
                                  percent: expired ? 0 : w.percent, severity: nil,
                                  resetsAt: expired ? nil : reset))
         }
-        add(primary, kind: Self.kind(minutes: primary?.minutes), title: L("Codex · 5 小时", "Codex · 5 hours", ja: "Codex · 5 時間", ko: "Codex · 5시간"))
-        add(secondary, kind: Self.kind(minutes: secondary?.minutes), title: L("Codex · 本周", "Codex · this week", ja: "Codex · 今週", ko: "Codex · 이번 주"))
+        add(primary, kind: Self.kind(minutes: primary?.minutes), title: Self.windowTitle(minutes: primary?.minutes))
+        add(secondary, kind: Self.kind(minutes: secondary?.minutes), title: Self.windowTitle(minutes: secondary?.minutes))
         return out
     }
 
     private static func kind(minutes: Int?) -> String {
         switch minutes {
         case 300: return "session"
+        case 1440: return "daily_all"
         case 10080: return "weekly_all"
         default: return "window_\(minutes ?? 0)"
+        }
+    }
+
+    private static func windowTitle(minutes: Int?) -> String {
+        switch minutes {
+        case 300:
+            return L("Codex · 5 小时", "Codex · 5 hours", ja: "Codex · 5 時間", ko: "Codex · 5시간")
+        case 1440:
+            return L("Codex · 今日", "Codex · daily", ja: "Codex · 本日", ko: "Codex · 일간")
+        case 10080:
+            return L("Codex · 本周", "Codex · this week", ja: "Codex · 今週", ko: "Codex · 이번 주")
+        default:
+            let m = minutes ?? 0
+            if m > 0, m % 1440 == 0 {
+                let n = m / 1440
+                return L("Codex · \(n) 天", "Codex · \(n)d", ja: "Codex · \(n) 日", ko: "Codex · \(n)일")
+            }
+            if m > 0, m % 60 == 0 {
+                let n = m / 60
+                return L("Codex · \(n) 小时", "Codex · \(n)h", ja: "Codex · \(n) 時間", ko: "Codex · \(n)시간")
+            }
+            return L("Codex · \(m) 分钟", "Codex · \(m) min", ja: "Codex · \(m) 分", ko: "Codex · \(m)분")
         }
     }
 

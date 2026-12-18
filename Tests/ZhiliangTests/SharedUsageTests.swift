@@ -184,6 +184,24 @@ final class SharedUsageTests: XCTestCase {
         XCTAssertEqual(q.limitItems(now: Date(timeIntervalSince1970: 1200)).first?.percent, 80)
     }
 
+    func testLegacySharedCodexWindowKindsAreNormalized() throws {
+        let json: [String: Any] = [
+            "device_id": "other", "device_name": "Mac", "provider": "codex",
+            "account_key": "default", "plan": "Free", "fetched_at": 1000 * 1000,
+            "limits": [
+                ["kind": "window_1440", "title": "Codex · 5 小时", "percent": 0.0, "resets_at": 2000 * 1000],
+                ["kind": "window_10080", "title": "Codex · 本周", "percent": 0.0, "resets_at": 3000 * 1000],
+            ],
+        ]
+        let q = try JSONDecoder().decode(SharedQuota.self, from: JSONSerialization.data(withJSONObject: json))
+        let now = Date(timeIntervalSince1970: 1500)
+        let items = q.limitItems(now: now)
+        XCTAssertEqual(items.map(\.kind), ["daily_all", "weekly_all"])
+        XCTAssertEqual(items.first?.title, "今日")
+        XCTAssertEqual(items.first?.windowLength, 86_400)
+        XCTAssertEqual(LimitItem.primary(in: items)?.kind, "daily_all")
+    }
+
     func testOverviewDecodesAllDeviceRows() throws {
         let json = """
         {"now":1,"usage":[{"device_id":"a","provider":"gemini","account_key":"default","device_name":"Mac A","plan":null,

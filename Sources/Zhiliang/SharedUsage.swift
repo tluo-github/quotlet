@@ -41,7 +41,12 @@ struct SharedQuota: Decodable, Identifiable {
         limits.enumerated().map { index, l in
             let reset = l.resets_at.map { Date(timeIntervalSince1970: $0 / 1000) }
             let expired = !preserveObserved && (reset.map { $0 <= now } ?? false)
-            return LimitItem(id: "shared-\(id)-\(index)", kind: l.kind, title: l.title ?? l.kind,
+            let kind = LimitItem.normalizedKind(l.kind)
+            // 旧版 Codex 上报过 window_1440 等原始类型，标题也误写成「5 小时」，这里按真实窗口重算。
+            let title = l.kind.hasPrefix("window_")
+                ? LimitItem.shortLabel(kind: kind, scope: l.scope)
+                : (l.title ?? kind)
+            return LimitItem(id: "shared-\(id)-\(index)", kind: kind, title: title,
                              percent: expired ? 0 : l.percent, severity: expired ? nil : l.severity,
                              resetsAt: expired ? nil : reset, scope: l.scope)
         }
@@ -188,7 +193,7 @@ enum SharedQuotaResolver {
         var sawRegression = false
         var sawProgression = false
 
-        for ref in reference where ref.kind == "session" || ref.kind == "weekly_all" {
+        for ref in reference where ref.kind == "session" || ref.kind == "daily_all" || ref.kind == "weekly_all" {
             let refExpired = ref.resetsAt.map { $0 <= now } ?? false
             guard !refExpired else { continue }
             guard let cand = candidate.first(where: { $0.kind == ref.kind && $0.scope == ref.scope }) else { continue }

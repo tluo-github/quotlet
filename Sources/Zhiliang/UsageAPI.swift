@@ -20,6 +20,35 @@ struct LimitItem: Identifiable {
     var percentText: String {
         isEstimated ? String(format: "%.1f%%", percent) : Fmt.percent(percent)
     }
+
+    /// 兼容旧版上报的 `window_300 / window_1440 / window_10080` 等窗口类型。
+    static func normalizedKind(_ raw: String) -> String {
+        switch raw {
+        case "window_300": return "session"
+        case "window_1440": return "daily_all"
+        case "window_10080": return "weekly_all"
+        default: return raw
+        }
+    }
+
+    /// 主额度窗口（5 小时、每日或未知时长的滚动窗口），用于标题右侧百分比和顶部主行。
+    var isPrimaryWindow: Bool {
+        if kind == "session" || kind == "daily_all" { return true }
+        guard kind.hasPrefix("window_") else { return false }
+        return Int(kind.dropFirst("window_".count)) != nil
+    }
+
+    static func primary(in limits: [LimitItem]) -> LimitItem? {
+        limits.first { $0.kind == "session" }
+            ?? limits.first { $0.kind == "daily_all" }
+            ?? limits.first { $0.isPrimaryWindow }
+    }
+
+    /// `window_1440` → 1440（分钟）；非数字窗口返回 nil。
+    var windowMinutes: Int? {
+        guard kind.hasPrefix("window_") else { return nil }
+        return Int(kind.dropFirst("window_".count))
+    }
 }
 
 struct BreakdownRow: Identifiable {
